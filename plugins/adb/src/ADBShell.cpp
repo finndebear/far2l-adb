@@ -11,6 +11,7 @@
 #include <fstream>
 #include <vector>
 #include <mutex>
+#include <string_view>
 
 // System includes
 #include <unistd.h>
@@ -32,9 +33,10 @@
 
 #include "ADBDevice.h"
 
+extern char** environ;
+
 static std::string _adbPath;
 static std::string _adbSearchReport;
-static bool _adbSearchCompleted = false;
 static std::mutex _adbPathMutex;
 
 // Get current time in microseconds
@@ -61,7 +63,10 @@ ADBShell::~ADBShell() {
 
 // Helper function to test if a path is a working ADB executable
 static bool tryAdbPath(const std::string& path, int budget_ms) {
-    if (path.empty()) return false;
+    if (path.empty() || budget_ms <= 0 || access(path.c_str(), X_OK) != 0) return false;
+    char program[] = "adb";
+    char version[] = "version";
+    char* argv[] = {program, version, nullptr};
     DBG("Trying ADB path: %s\n", path.c_str());
 
     // Create temporary pipe for testing
@@ -85,7 +90,7 @@ static bool tryAdbPath(const std::string& path, int budget_ms) {
         dup2(pipefd[1], STDOUT_FILENO);
         dup2(pipefd[1], STDERR_FILENO);
         close(pipefd[1]);
-        execlp(path.c_str(), "adb", "version", (char*)nullptr);
+        execve(path.c_str(), argv, environ);
         _exit(127);
     }
 
@@ -146,11 +151,16 @@ static bool tryAdbPath(const std::string& path, int budget_ms) {
     return false;
 }
 
+std::string ADBShell::findAdbExecutable() {
+    return findAdbExecutable(nullptr);
+}
+
 std::string ADBShell::findAdbExecutable(std::ostringstream *diagnostics) {
     // Fast path: return cached result without expensive search
     {
         std::lock_guard<std::mutex> lock(_adbPathMutex);
-        if (_adbSearchCompleted) {
+        // A failed search leaves the path empty but still caches a diagnostic report.
+        if (!_adbPath.empty() || !_adbSearchReport.empty()) {
             if (diagnostics) *diagnostics << _adbSearchReport;
             return _adbPath;
         }
@@ -190,9 +200,23 @@ std::string ADBShell::findAdbExecutable(std::ostringstream *diagnostics) {
         return ok;
     };
 
-    // Standard paths (includes macOS Homebrew + Linux system paths)
+    // Resolve PATH before forking, so no PATH lookup is needed in the child.
+    if (path_env) {
+        std::string_view paths(path_env);
+        while (budget_left()) {
+            auto separator = paths.find(':');
+            std::string candidate(paths.substr(0, separator));
+            candidate += candidate.empty() ? "./adb" : "/adb";
+            if (probe(candidate)) {
+                found = std::move(candidate);
+                break;
+            }
+            if (separator == std::string_view::npos) break;
+            paths.remove_prefix(separator + 1);
+        }
+    }
+
     const char* adb_paths[] = {
-        "adb",
         "/opt/homebrew/bin/adb",
         "/usr/local/bin/adb",
         "/usr/bin/adb",
@@ -200,6 +224,7 @@ std::string ADBShell::findAdbExecutable(std::ostringstream *diagnostics) {
     };
 
     for (const char* path : adb_paths) {
+        if (!found.empty() || !budget_left()) break;
         if (path && path[0] && probe(path)) {
             found = path;
             break;
@@ -247,22 +272,16 @@ std::string ADBShell::findAdbExecutable(std::ostringstream *diagnostics) {
         DBG("ERROR: Could not find ADB executable anywhere!\n");
         report << "\nNo working adb executable was found.\n"
                << "Restart far2l after installing ADB or changing PATH.\n";
-        std::lock_guard<std::mutex> lock(_adbPathMutex);
-        _adbSearchReport = report.str();
-        _adbSearchCompleted = true;
-        if (diagnostics) *diagnostics << _adbSearchReport;
-        return "";
     }
 
-    // Cache result under lock
-    {
-        std::lock_guard<std::mutex> lock(_adbPathMutex);
+    // Keep the path and its diagnostics together if another search won the race.
+    std::lock_guard<std::mutex> lock(_adbPathMutex);
+    if (_adbPath.empty()) {
         _adbPath = found;
         _adbSearchReport = report.str();
-        _adbSearchCompleted = true;
-        if (diagnostics) *diagnostics << _adbSearchReport;
     }
-    return found;
+    if (diagnostics) *diagnostics << _adbSearchReport;
+    return _adbPath;
 }
 
 // Marker suffixes bracketing each command's response; shared so writeCommand emitter and readResponse parser can't drift.
@@ -293,13 +312,24 @@ static std::vector<char*> PrepareArgv(const std::string& adbPath, const std::str
     return argv;
 }
 
-static void SetupChildEnv() {
-    setenv("TERM", "xterm-256color", 1);
-    setenv("TERM_PROGRAM", "far2l", 1);
-    setenv("LANG", "en_US.UTF-8", 1);
-    setenv("LC_ALL", "en_US.UTF-8", 1);
-    // Defense-in-depth alongside winsize=4096; harmless if adb ignores it.
-    setenv("COLUMNS", "4096", 1);
+static std::vector<char*> PrepareEnv(std::vector<std::string>& storage) {
+    static constexpr std::string_view overrides[] = {
+        "TERM=xterm-256color", "TERM_PROGRAM=far2l", "LANG=en_US.UTF-8",
+        "LC_ALL=en_US.UTF-8", "COLUMNS=4096",
+    };
+    for (auto entry = environ; entry && *entry; ++entry) {
+        std::string_view inherited(*entry);
+        const auto key = inherited.substr(0, inherited.find('='));
+        if (std::none_of(std::begin(overrides), std::end(overrides), [&](std::string_view value) {
+                return key == value.substr(0, value.find('='));
+            })) storage.emplace_back(inherited);
+    }
+    for (auto value : overrides) storage.emplace_back(value);
+    std::vector<char*> env;
+    env.reserve(storage.size() + 1);
+    for (auto& entry : storage) env.push_back(entry.data());
+    env.push_back(nullptr);
+    return env;
 }
 
 bool ADBShell::start() {
@@ -327,6 +357,10 @@ bool ADBShell::start() {
         return false;
     }
 
+    // -T prevents the device-side terminal from echoing our shell completion marker.
+    std::vector<std::string> args_storage, env_storage;
+    auto argv = PrepareArgv(adbPath, _device_serial, {"shell", "-T"}, args_storage);
+    auto env = PrepareEnv(env_storage);
     pid_t pid = fork();
     if (pid == 0) {
         // --- Child ---
@@ -343,11 +377,7 @@ bool ADBShell::start() {
         close(pipe_stdin[0]);
         close(pipe_stdout[1]);
 
-        SetupChildEnv();
-        std::vector<std::string> storage;
-        // `-T` disables device-side PTY; without it adb echoes stdin into stdout and the marker matches its own echo (prev P3).
-        std::vector<char*> argv = PrepareArgv(adbPath, _device_serial, {"shell", "-T"}, storage);
-        execvp(adbPath.c_str(), argv.data());
+        execve(adbPath.c_str(), argv.data(), env.data());
         _exit(127);
     }
     else if (pid > 0) {
@@ -758,6 +788,9 @@ std::string ADBShell::runAdbProcess(const std::vector<std::string>& args, int ti
         return "";
     }
 
+    std::vector<std::string> args_storage, env_storage;
+    auto argv = PrepareArgv(adbPath, "", args, args_storage);
+    auto env = PrepareEnv(env_storage);
     pid_t pid = fork();
     if (pid < 0) {
         DBG("runAdbProcess: Failed to fork, errno=%d\n", errno);
@@ -771,10 +804,7 @@ std::string ADBShell::runAdbProcess(const std::vector<std::string>& args, int ti
         dup2(pipefd[1], STDERR_FILENO);
         close(pipefd[1]);
 
-        SetupChildEnv();
-        std::vector<std::string> storage;
-        std::vector<char*> argv = PrepareArgv(adbPath, "", args, storage);
-        execvp(adbPath.c_str(), argv.data());
+        execve(adbPath.c_str(), argv.data(), env.data());
         _exit(127);
     }
 
@@ -830,6 +860,7 @@ std::string ADBShell::runAdbProcess(const std::vector<std::string>& args, int ti
 }
 
 std::string ADBShell::runAdbProcessWithPty(const std::vector<std::string>& args, const std::function<void(const std::string&)>& on_chunk, const std::function<bool()>& abort_check, int idle_timeout_ms) {
+    _last_pty_exit = kPtyExitFailed;
     std::string adbPath = findAdbExecutable();
     if (adbPath.empty()) return "";
 
@@ -838,14 +869,14 @@ std::string ADBShell::runAdbProcessWithPty(const std::vector<std::string>& args,
     win.ws_col = 4096; win.ws_row = 24;
 
     int master_fd = -1;
+    std::vector<std::string> args_storage, env_storage;
+    auto argv = PrepareArgv(adbPath, "", args, args_storage);
+    auto env = PrepareEnv(env_storage);
     pid_t pid = forkpty(&master_fd, nullptr, nullptr, &win);
     if (pid < 0) return "";
 
     if (pid == 0) {
-        SetupChildEnv();
-        std::vector<std::string> storage;
-        std::vector<char*> argv = PrepareArgv(adbPath, "", args, storage);
-        execvp(adbPath.c_str(), argv.data());
+        execve(adbPath.c_str(), argv.data(), env.data());
         _exit(127);
     }
 
@@ -893,7 +924,11 @@ std::string ADBShell::runAdbProcessWithPty(const std::vector<std::string>& args,
             if (n > 0) {
                 last_output = std::chrono::steady_clock::now();
                 output.append(buffer, static_cast<size_t>(n));
-                on_chunk(std::string(buffer, static_cast<size_t>(n)));
+                // Transfers stream progress separately. Keep only the recent diagnostics.
+                constexpr size_t diagnostic_limit = 64 * 1024;
+                if (idle_timeout_ms > 0 && output.size() > 2 * diagnostic_limit)
+                    output.erase(0, output.size() - diagnostic_limit);
+                if (on_chunk) on_chunk(std::string(buffer, static_cast<size_t>(n)));
             } else if (n == 0) {
                 break;
             } else if (errno != EINTR && errno != EAGAIN) {
@@ -906,24 +941,31 @@ std::string ADBShell::runAdbProcessWithPty(const std::vector<std::string>& args,
     }
 
     close(master_fd);
-    if (aborted || stalled) {
-        kill(pid, SIGTERM);
-        usleep(100000);
-        kill(pid, SIGKILL);
-    }
-
     int status = 0;
-    waitpid(pid, &status, 0);
-    // kPtyExitKilled when we did the killing (abort or idle bound): that is a definite failure,
-    // whereas -1 ("died on a signal, cause unknown") is the only case with no evidence at all and
-    // is allowed to fall back to sniffing adb's output trailer.
-    _last_pty_exit.store(WIFEXITED(status) ? WEXITSTATUS(status)
-                                           : ((aborted || stalled) ? kPtyExitKilled : -1));
+    pid_t waited = 0;
+    if (!aborted && !stalled && (abort_check || idle_timeout_ms > 0)) {
+        // The PTY can close before the process exits. Keep cancellation and the
+        // inactivity deadline active while waiting for the child's final status.
+        do {
+            waited = waitpid(pid, &status, WNOHANG);
+            if (waited < 0 && errno == EINTR) continue;
+            if (waited != 0) break;
+            aborted = abort_check && abort_check();
+            stalled = idle_timeout_ms > 0 && std::chrono::steady_clock::now() - last_output
+                >= std::chrono::milliseconds(idle_timeout_ms);
+            if (!aborted && !stalled) poll(nullptr, 0, 50);
+        } while (!aborted && !stalled);
+    }
+    if (waited == 0 || (waited < 0 && errno == EINTR)) {
+        if (aborted || stalled) kill(pid, SIGKILL);
+        do { waited = waitpid(pid, &status, 0); } while (waited < 0 && errno == EINTR);
+    }
+    _last_pty_exit = (aborted || stalled) ? kPtyExitKilled
+        : (waited == pid && WIFEXITED(status) ? WEXITSTATUS(status) : kPtyExitFailed);
     ADBUtils::TrimTrailingNewlines(output);
     return output;
 }
 
-std::atomic<int> ADBShell::_last_pty_exit{-1};
 
 std::string ADBShell::adbExecWithProgress(const std::vector<std::string>& args, const std::function<void(const std::string&)>& on_chunk, const std::function<bool()>& abort_check, int idle_timeout_ms) {
     return runAdbProcessWithPty(args, on_chunk, abort_check, idle_timeout_ms);
