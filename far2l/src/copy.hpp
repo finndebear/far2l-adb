@@ -138,6 +138,12 @@ public:
 	char *const Ptr;
 };
 
+struct VerifiedMoveResume
+{
+	FARString Destination;
+	struct stat Source, Target;
+};
+
 class ShellFileTransfer
 {
 	const wchar_t *_SrcName;
@@ -167,7 +173,7 @@ class ShellFileTransfer
 	std::unique_ptr<ShellCopyFileExtendedAttributes> _XAttrCopyPtr;
 
 	void Undo();
-	void VerifyMoveResume(off_t length, bool compareData);
+	struct stat VerifyMoveResume(off_t length, bool compareData);
 	void RetryCancel(const wchar_t *Text, const wchar_t *Object);
 	DWORD PieceWrite(const void *Data, DWORD Size);
 	DWORD PieceWriteHole(DWORD Size);
@@ -180,13 +186,14 @@ public:
 			ShellCopyProgressState &ProgressState, const std::function<int()> &TakeSource);
 	~ShellFileTransfer();
 
-	void Do();
+	std::optional<VerifiedMoveResume> Do(mode_t resumeMode);
 };
 
 class ShellCopy
 {
 	COPY_FLAGS Flags;
 	ShellCopyProgressState ProgressState;
+	std::optional<VerifiedMoveResume> ResumeBeforeDelete;
 	Panel *SrcPanel, *DestPanel;
 	int SrcPanelMode, DestPanelMode;
 	DizList DestDiz;
@@ -248,7 +255,7 @@ class ShellCopy
 			FARString &strDest, int KeepPathPos, int Rename, const std::function<int()> &TakeSource);
 
 	int ShellCopyFile(const wchar_t *SrcName, const FAR_FIND_DATA_EX &SrcData, FARString &strDestName,
-			int Append, int Resume, const std::function<int()> &TakeSource);
+			int Append, int Resume, const std::function<int()> &TakeSource, mode_t resumeMode = 0);
 
 	int DeleteAfterMove(const wchar_t *Name, DWORD Attr);
 	void SetDestDizPath(const wchar_t *DestPath);
