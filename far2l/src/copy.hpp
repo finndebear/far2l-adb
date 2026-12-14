@@ -157,6 +157,7 @@ class ShellFileTransfer
 	File _SrcFile, _DestFile;
 	bool _LastWriteWasHole = false;
 	bool _SourceAtEnd = false;
+	bool _WroteDestination = false;
 #ifdef __linux__
 	bool _TryCopyFileRange = true;
 #endif
