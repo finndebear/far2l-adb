@@ -3354,7 +3354,15 @@ COPY_CODES ShellCopy::ShellCopyOneFileNoRetry(const wchar_t *Src, const FAR_FIND
 		return COPY_SUCCESS;
 	}
 
+	std::optional<struct stat> approvedHardLinkTarget;
 	if (DestAttr != INVALID_FILE_ATTRIBUTES && !(DestAttr & FILE_ATTRIBUTE_DIRECTORY)) {
+#if defined(__APPLE__) || defined(__linux__)
+		if (Flags.LINK && RPT == RP_HARDLINK) {
+			struct stat target{};
+			if (sdc_lstat(strDestPath.GetMB().c_str(), &target) == 0)
+				approvedHardLinkTarget = target;
+		}
+#endif
 		if (SrcData.nFileSize == DestData.nFileSize) {
 			bool CmpCode = CmpFullNames(Src, strDestPath);
 
@@ -3424,7 +3432,8 @@ COPY_CODES ShellCopy::ShellCopyOneFileNoRetry(const wchar_t *Src, const FAR_FIND
 				AskDelete = 0;
 			} else {
 				do {
-					CopyCode = ShellCopyFile(Src, SrcData, strDestPath, Append, Resume, TakeSource);
+					CopyCode = ShellCopyFile(Src, SrcData, strDestPath, Append, Resume, TakeSource,
+							approvedHardLinkTarget ? &*approvedHardLinkTarget : nullptr);
 				} while (CopyCode == COPY_RETRY);
 
 				switch (CopyCode) {
@@ -3465,7 +3474,7 @@ COPY_CODES ShellCopy::ShellCopyOneFileNoRetry(const wchar_t *Src, const FAR_FIND
 		} else {
 			do {
 				CopyCode = ShellCopyFile(Src, SrcData, strDestPath, Append, Resume, TakeSource,
-						DestData.dwUnixMode);
+						approvedHardLinkTarget ? &*approvedHardLinkTarget : nullptr, DestData.dwUnixMode);
 			} while (CopyCode == COPY_RETRY);
 
 			if (!ResumeBeforeDelete && (Append || Resume) && DestData.dwUnixMode != 0
@@ -4145,7 +4154,8 @@ static dev_t GetRDev(FARString SrcName)
 }
 
 int ShellCopy::ShellCopyFile(const wchar_t *SrcName, const FAR_FIND_DATA_EX &SrcData, FARString &strDestName,
-		int Append, int Resume, const std::function<int()> &TakeSource, mode_t resumeMode)
+		int Append, int Resume, const std::function<int()> &TakeSource, const struct stat *hardLinkTarget,
+		mode_t resumeMode)
 {
 	ProgressState.CurResumeOffset = 0;
 	if (!Background) {
@@ -4155,8 +4165,15 @@ int ShellCopy::ShellCopyFile(const wchar_t *SrcName, const FAR_FIND_DATA_EX &Src
 
 	if (Flags.LINK) {
 		if (RPT == RP_HARDLINK) {
-			apiDeleteFile(strDestName);		// BUGBUG
-			return (MkHardLink(SrcName, strDestName) ? COPY_SUCCESS : COPY_FAILURE);
+#if defined(__APPLE__) || defined(__linux__)
+			const int linked = hardLinkTarget ? ReplaceHardLink(SrcName, strDestName, *hardLinkTarget)
+					: MkHardLink(SrcName, strDestName);
+#else
+			(void)hardLinkTarget;
+			apiDeleteFile(strDestName);
+			const int linked = MkHardLink(SrcName, strDestName);
+#endif
+			return linked ? COPY_SUCCESS : COPY_FAILURE;
 		} else {
 			return (MkSymLink(SrcName, strDestName, RPT, true) ? COPY_SUCCESS : COPY_FAILURE);
 		}
