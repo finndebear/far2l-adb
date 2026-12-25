@@ -20,7 +20,7 @@ using AdbProgressFn = std::function<void(int, const std::string&)>;
 struct ADBDevice {
     bool fail = false, cancel = false, collide = false;
     int PullItem(const std::string&, const std::string&, bool,
-                 const AdbProgressFn&, const std::function<bool()>&, bool);
+                 const AdbProgressFn&, const std::function<bool()>&, ApprovedDestination);
     int TransferItem(const std::string&, const std::string& path, bool, bool recursive,
                      const AdbProgressFn&, const std::function<bool()>&) {
         if (recursive) {
@@ -42,28 +42,34 @@ int main(int argc, char** argv) {
     assert(argc == 2 && chdir(argv[1]) == 0);
     ADBDevice adb;
     std::ofstream("file") << "original";
+    struct stat target{};
+    assert(!lstat("file", &target));
+    ApprovedDestination file(target);
     adb.fail = true;
-    assert(adb.PullItem("/phone/file", "file", false, {}, {}, true) == EIO);
+    assert(adb.PullItem("/phone/file", "file", false, {}, {}, file) == EIO);
     assert(Read("file") == "original");
     adb.fail = false;
     int callbacks = 0;
-    assert(adb.PullItem("/phone/file", "file", false, {}, [&]{ return ++callbacks > 1; }, true) == ECANCELED);
+    assert(adb.PullItem("/phone/file", "file", false, {}, [&]{ return ++callbacks > 1; }, file) == ECANCELED);
     assert(Read("file") == "original");
-    assert(adb.PullItem("/phone/file", "file", false, {}, {}, false) == EEXIST);
+    assert(adb.PullItem("/phone/file", "file", false, {}, {}, {}) == EEXIST);
     assert(Read("file") == "original");
     adb.collide = true;
-    assert(adb.PullItem("/phone/file", "late", false, {}, {}, false) == EEXIST);
+    assert(adb.PullItem("/phone/file", "late", false, {}, {}, {}) == EEXIST);
     assert(Read("late") == "new owner");
     adb.collide = false;
-    assert(adb.PullItem("/phone/file", "file", false, {}, {}, true) == 0);
+    assert(adb.PullItem("/phone/file", "file", false, {}, {}, file) == 0);
     assert(Read("file") == "download");
 
     assert(mkdir("container", 0700) == 0);
+    assert(adb.PullItem("/phone/file", "file", false, {}, {}, file) == EEXIST);
+    assert(!lstat("container", &target));
+    ApprovedDestination folder(target);
     std::ofstream("container/unrelated") << "keep";
-    assert(adb.PullItem("/phone/sub", "container", true, {}, {}, true) == 0);
+    assert(adb.PullItem("/phone/sub", "container", true, {}, {}, folder) == 0);
     assert(Read("container/sub/file") == "download");
     assert(Read("container/unrelated") == "keep");
-    assert(adb.PullItem("/phone/sub", "container", true, {}, {}, true) == EEXIST);
+    assert(adb.PullItem("/phone/sub", "container", true, {}, {}, folder) == EEXIST);
     assert(Read("container/sub/file") == "download");
     assert(ADBUtils::JoinPath("/device/path", "\\literal") == "/device/path/\\literal");
 }
