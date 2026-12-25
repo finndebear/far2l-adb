@@ -3,13 +3,15 @@
 #include <cerrno>
 #include <filesystem>
 #include <string>
+#include <string_view>
+#include <unordered_set>
 #include <vector>
 #include <sys/stat.h>
 #include <unistd.h>
 #include "utils.h"
 
-// A successful recursive upload covers only a stable tree. Never enumerate
-// new entries for deletion after the device reports completion.
+// A successful recursive upload covers only a stable tree. A fresh listing
+// can veto cleanup, but only captured paths are candidates for removal.
 class LocalMoveSource
 {
 	struct Entry {
@@ -40,6 +42,27 @@ class LocalMoveSource
 		return 0;
 	}
 
+	int CheckChildren() const
+	{
+		// Directory size and timestamps can stay unchanged when an entry is
+		// added. Check membership before removing even the first sent file.
+		std::unordered_set<std::string_view> expected;
+		expected.reserve(_entries.size() - 1);
+		for (size_t i = 1; i < _entries.size(); ++i)
+			expected.emplace(_entries[i].path);
+
+		for (const auto &entry : _entries) {
+			if (!S_ISDIR(entry.before.st_mode)) continue;
+			std::error_code ec;
+			std::filesystem::directory_iterator it(entry.path, ec), end;
+			for (; !ec && it != end; it.increment(ec)) {
+				if (!expected.erase(it->path().native())) return EBUSY;
+			}
+			if (ec) return ec.value();
+		}
+		return expected.empty() ? 0 : EBUSY;
+	}
+
 public:
 	int Capture(const std::string &path)
 	{
@@ -59,6 +82,9 @@ public:
 		// Check the complete set first, then check each entry again at removal.
 		for (const auto &entry : _entries)
 			if (!entry.Unchanged(false)) return EBUSY;
+		if (!_entries.empty() && S_ISDIR(_entries.front().before.st_mode)) {
+			if (int error = CheckChildren()) return error;
+		}
 		for (auto it = _entries.rbegin(); it != _entries.rend(); ++it) {
 			if (!it->Unchanged(true)) return EBUSY;
 			const auto name = it->path.c_str();
