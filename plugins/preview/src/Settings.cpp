@@ -53,6 +53,7 @@ Settings::Settings()
 			_default_scale = (DefaultScale)fit_mode;
 		}
 	}
+	CompileMasks();
 }
 
 void Settings::SetDefaultScale(DefaultScale default_scale)
@@ -235,6 +236,7 @@ void Settings::ConfigurationDialog()
 
 		image_masks = (const wchar_t *)g_far.SendDlgMessage(dlg, DM_GETCONSTTEXTPTR, DI_CFG_IMAGEMASKS_EDIT, 0);
 		StrWide2MB(image_masks, _image_masks);
+		CompileMasks();
 
 		KeyFileHelper kfh(_ini_path);
 		kfh.SetInt(INI_SETTINGS, INI_ENABLED, _enabled);
@@ -262,26 +264,26 @@ void Settings::ConfigurationDialog()
 	g_far.DialogFree(dlg);
 }
 
-static bool MatchAnyOfWildcardsICE(const char *name, const std::string &masks)
+void Settings::CompileMasks()
 {
-	const char *last_slash = strrchr(name, '/');
-	if (last_slash && last_slash[1]) {
-		name = last_slash + 1;
-	}
+	_compiled_masks.clear();
+	const auto &masks = _image_masks;
 	for (size_t i = 0, j = 0; i <= masks.size(); ++i) {
 		if (i == masks.size() || masks[i] == ';' || masks[i] == ',' || masks[i] == ' ') {
 			auto mask = masks.substr(j, i - j);
 			StrTrim(mask);
-			if (!mask.empty() && MatchWildcardICE(name, mask.c_str())) {
-				return true;
-			}
+			if (!mask.empty()) _compiled_masks.push_back(std::move(mask));
 			j = i + 1;
 		}
 	}
-	return false;
 }
 
 bool Settings::MatchFile(const char *name) const
 {
-	return MatchAnyOfWildcardsICE(name, _image_masks);
+	const char *last_slash = strrchr(name, '/');
+	if (last_slash && last_slash[1]) name = last_slash + 1;
+	for (const auto &mask : _compiled_masks) {
+		if (MatchWildcardICE(name, mask.c_str())) return true;
+	}
+	return false;
 }

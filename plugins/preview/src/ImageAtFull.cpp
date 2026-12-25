@@ -83,7 +83,7 @@ public:
 	SMALL_RECT keybar_rect{};
 	PreviewKeyBar keybar;
 
-	ImageViewAtFull(size_t initial_file, const std::vector<std::pair<std::string, bool> > &all_files)
+	ImageViewAtFull(size_t initial_file, std::vector<std::pair<std::string, bool> > &all_files)
 		: ImageView(initial_file, all_files)
 	{
 	}
@@ -468,7 +468,6 @@ static EXITED_DUE ShowImageAtFullInternal(size_t initial_file, std::vector<std::
 		if (exit_code == EXITED_DUE_OPERATION) {
 			iv.resume_view = true;
 			const auto selected = iv.GetSelection();
-			for (auto &file : all_files) file.second = selected.count(file.first) != 0;
 			if (iv.operation_key == KEY_F3 || iv.operation_key == KEY_F4) {
 				const bool modified = OpenStandardViewer(iv.CurFile(), iv.operation_key == KEY_F4);
 				if (selection && GetPreviewPanelDirectory() != panel_directory) {
@@ -476,11 +475,14 @@ static EXITED_DUE ShowImageAtFullInternal(size_t initial_file, std::vector<std::
 					return EXITED_DUE_ESCAPE;
 				}
 				if (modified) {
-					iv.SetFiles(iv.GetCurrentFileIndex(), all_files);
+					iv.ResetCurrentFile(iv.GetCurrentFileIndex());
 					iv._is_configured = false;
 					iv.resume_view = false;
 				}
 			} else {
+				iv.Pause();
+				const auto previous_count = all_files.size();
+				const std::string previous_name = iv.CurFile();
 				size_t current_file = iv.GetCurrentFileIndex();
 				if (!RunPreviewFileOperation(iv.operation_key, all_files, current_file, selected, panel_directory)) {
 					const wchar_t *items[] = {g_settings.Msg(M_TITLE),
@@ -490,10 +492,11 @@ static EXITED_DUE ShowImageAtFullInternal(size_t initial_file, std::vector<std::
 					if (selection) selection->clear();
 					if (final_file) *final_file = 0;
 					return EXITED_DUE_ESCAPE;
-				} else if (!iv.HasFiles(current_file, all_files)) {
+				} else if (previous_count != all_files.size() || current_file != iv.GetCurrentFileIndex()
+				           || previous_name != all_files[current_file].first) {
 					find_replacement = iv.operation_key != KEY_SHIFTF6
-						&& all_files[current_file].first != iv.CurFile();
-					iv.SetFiles(current_file, all_files);
+						&& all_files[current_file].first != previous_name;
+					iv.ResetCurrentFile(current_file);
 					iv._is_configured = false;
 					iv.resume_view = false;
 				}

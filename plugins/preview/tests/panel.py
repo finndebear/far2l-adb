@@ -27,8 +27,9 @@ struct Far{void Control(int,int cmd,size_t index,LONG_PTR p){
  if(cmd==FCTL_GETPANELINFO)*reinterpret_cast<PanelInfo*>(p)=PanelInfo{};
  if(cmd==FCTL_SETSELECTION){applied.at(index)=p!=0;++updates;}
 }} g_far;
-struct Settings{bool MatchFile(const char*){return true;}}g_settings;
-std::pair<std::string,bool> GetPanelItem(int,int i){return {i==0?"a.png":"b.png",false};}
+bool select_first=false;
+struct Settings{bool MatchFile(const char* p){return std::string(p)!="skip";}}g_settings;
+std::pair<std::string,bool> GetPanelItem(int,int i){return {i==0?"a.png":"b.png",select_first && !i};}
 std::string GetCurrentPanelItem(){return "a.png";}
 std::string GetPreviewPanelDirectory(){return "/panel";}
 EXITED_DUE result=EXITED_DUE_ESCAPE;
@@ -44,6 +45,15 @@ int main(){
  auto index=GetPanelItemsForView("b.png",files);
  assert(index==1 && files.at(index).first=="b.png");
  files.clear();assert(GetPanelItemsForView("missing.png",files)==-1);
+ files.clear();files.reserve(1024);
+ auto* original=files.data();
+ select_first=true;
+ assert(GetPanelItemsForView("a.png",files)==0 && files.size()==1 && files[0].second);
+ assert(files.data()==original);
+ files.clear();
+ assert(GetPanelItemsForView("b.png",files)==1 && files.size()==2 && files[0].second && !files[1].second);
+ assert(files.data()==original);
+ select_first=false;
  assert(OpenPluginAtCurrentPanel("a.png")==EXITED_DUE_ESCAPE);
  assert(updates==2 && !applied[0] && applied[1]);
  result=EXITED_DUE_ERROR;updates=0;

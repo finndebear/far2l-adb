@@ -86,32 +86,7 @@ try {
 			hit->valid = false;
 			hit->file.clear();
 
-			_decode_info = info;
-			_decoded_max_size = std::max(_orig_image.Width(), _orig_image.Height());
-			_original_width = info.sourceWidth;
-			_original_height = info.sourceHeight;
-			_decoded_scale = std::min(double(_orig_image.Width()) / _original_width,
-			                          double(_orig_image.Height()) / _original_height);
-			_has_full_resolution = info.fullResolution;
-
-			_scaled_image.Resize();
-			_base_image.Resize();
-			_ready_image.Resize();
-			_tmp_image.Resize();
-			_scaled_image_scale = -1;
-			_scale = -1;
-			_rotate = _rotated = 0;
-			_fine_rotate = 0;
-			_mirror_h = _mirrored_h = _mirror_v = _mirrored_v = false;
-			_base_dirty = true;
-			_fine_dirty = false;
-			_is_identity_scale = false;
-			_ready_mode = READY_ORIG;
-
-			if (use_orientation && info.orientation > 1 && info.orientation <= 8) {
-				ApplyEXIFOrientation(info.orientation);
-			}
-			return true;
+			return ApplyDecodedImage(info, use_orientation);
 		}
 	}
 
@@ -130,6 +105,24 @@ try {
 		_err_str = Wide2MB(g_settings.Msg(M_ERR_DECODE));
 		return false;
 	}
+	return ApplyDecodedImage(info, use_orientation);
+}
+
+catch (const std::bad_alloc&) {
+	_scaled_image_scale = -1;
+	_base_dirty = true;
+	_fine_dirty = true;
+	_force_send = true;
+	_err_str = "Out of memory";
+	return false;
+}
+catch (const std::length_error&) {
+	_err_str = "Image too large";
+	return false;
+}
+
+bool ImageView::ApplyDecodedImage(const ImageDecodeInfo& info, bool use_orientation)
+{
 	if (info.sourceWidth <= 0 || info.sourceHeight <= 0 ||
 	    _orig_image.Width() <= 0 || _orig_image.Height() <= 0) {
 		_err_str = Wide2MB(g_settings.Msg(M_ERR_DECODE));
@@ -164,19 +157,6 @@ try {
 	}
 
 	return true;
-}
-
-catch (const std::bad_alloc&) {
-	_scaled_image_scale = -1;
-	_base_dirty = true;
-	_fine_dirty = true;
-	_force_send = true;
-	_err_str = "Out of memory";
-	return false;
-}
-catch (const std::length_error&) {
-	_err_str = "Image too large";
-	return false;
 }
 
 void ImageView::CancelPrefetch()
@@ -801,7 +781,7 @@ void ImageView::JustReset(bool keep_rotmir)
 	}
 }
 
-ImageView::ImageView(size_t initial_file, const std::vector<std::pair<std::string, bool> > &all_files)
+ImageView::ImageView(size_t initial_file, std::vector<std::pair<std::string, bool> > &all_files)
 	: _all_files(all_files), _initial_file(initial_file), _cur_file(initial_file)
 {
 	assert(_initial_file < all_files.size());
@@ -887,10 +867,9 @@ void ImageView::Pause()
 	}
 }
 
-void ImageView::SetFiles(size_t current_file, const std::vector<std::pair<std::string, bool>> &files)
+void ImageView::ResetCurrentFile(size_t current_file)
 {
 	Pause();
-	_all_files = files;
 	_initial_file = _cur_file = current_file;
 	_render_file.clear();
 	_orig_image.Resize();
@@ -1093,6 +1072,8 @@ void ImageView::Rotate(int change)
 
 void ImageView::RotateFine(int degrees)
 {
+	const auto previous_fine = _fine_rotate;
+	const auto previous_turns = _rotate;
 	_fine_rotate+= degrees;
 	// Keep fine rotation in -45..45 range (use 90-degree steps for larger angles)
 	bool changed_90 = false;
@@ -1109,8 +1090,14 @@ void ImageView::RotateFine(int degrees)
 	if (changed_90) {
 		_base_dirty = true;
 	}
-	_fine_dirty = true;  // Force full re-render for fine rotation
-	RenderImage();
+	_fine_dirty = true;
+	if (!RenderImage()) {
+		_fine_rotate = previous_fine;
+		_rotate = previous_turns;
+		_base_dirty = _fine_dirty = _force_send = true;
+		DenoteState(_err_str.c_str());
+		return;
+	}
 	DenoteState();
 }
 

@@ -202,19 +202,20 @@ bool RunPreviewFileOperation(int key, std::vector<std::pair<std::string, bool>> 
 	}
 	g_far.Control(PANEL_ACTIVE, FCTL_UPDATEPANEL, TRUE, 0);
 
-	std::vector<std::pair<std::string, bool>> updated;
-	size_t next_file = 0;
+	size_t next_file = 0, kept = 0;
 	for (size_t i = 0; i < files.size(); ++i) {
-		const std::string &old_name = files[i].first;
-		if (i != current_file && old_name == renamed) continue;
-		if (i == current_file) next_file = updated.size();
-		const std::string &name = (i == current_file && !renamed.empty()) ? renamed : old_name;
+		auto &item = files[i];
+		if (i != current_file && item.first == renamed) continue;
+		if (i == current_file) next_file = kept;
+		const bool selected = selection.count(item.first) != 0;
+		if (i == current_file && !renamed.empty()) item.first = renamed;
 		// A panel refresh can hide an entry that still exists on disk.
-		if (PreviewFileEntryExists(directory + name)) {
-			updated.emplace_back(name, selection.count(old_name) != 0);
-		}
+		if (!PreviewFileEntryExists(directory + item.first)) continue;
+		item.second = selected;
+		if (i != kept) files[kept] = std::move(item);
+		++kept;
 	}
-	files = std::move(updated);
+	files.resize(kept);
 	current_file = files.empty() ? 0 : std::min(next_file, files.size() - 1);
 	return true;
 }
@@ -238,7 +239,7 @@ static ssize_t GetPanelItemsForView(const std::string &name, std::vector<std::pa
 	ssize_t cur = -1;
 	const auto &cur_fn = name.empty() ? GetCurrentPanelItem() : name;
 	for (int i = 0; i < pi.ItemsNumber; ++i) {
-		const auto &fn_sel = GetPanelItem(FCTL_GETPANELITEM, i);
+		auto fn_sel = GetPanelItem(FCTL_GETPANELITEM, i);
 		if (!fn_sel.first.empty() && fn_sel.first != "." && fn_sel.first != "..") {
 			if (fn_sel.second) {
 				has_real_selection = true;
@@ -246,27 +247,22 @@ static ssize_t GetPanelItemsForView(const std::string &name, std::vector<std::pa
 			if (fn_sel.first == cur_fn) {
 				cur = all_files.size();
 			}
-			all_files.emplace_back(fn_sel);
+			all_files.emplace_back(std::move(fn_sel));
 		}
 	}
 
-	std::vector<std::pair<std::string, bool>> chosen_files;
 	const auto saved_cur = cur;
-	for (ssize_t i = 0; i != (ssize_t)all_files.size(); ++i) {
-		if (i == saved_cur) {
-			cur = chosen_files.size();
-			chosen_files.emplace_back(all_files[i]);
-		} else {
-			if (has_real_selection) {
-				if (all_files[i].second) {
-					chosen_files.emplace_back(all_files[i]);
-				}
-			} else if (g_settings.MatchFile(all_files[i].first.c_str())) {
-				chosen_files.emplace_back(all_files[i]);
-			}
+	size_t kept = 0;
+	for (size_t i = 0; i < all_files.size(); ++i) {
+		if (ssize_t(i) == saved_cur) {
+			cur = kept;
+		} else if (has_real_selection ? !all_files[i].second : !g_settings.MatchFile(all_files[i].first.c_str())) {
+			continue;
 		}
+		if (kept != i) all_files[kept] = std::move(all_files[i]);
+		++kept;
 	}
-	all_files = std::move(chosen_files);
+	all_files.resize(kept);
 	return all_files.empty() ? -1 : cur;
 }
 
