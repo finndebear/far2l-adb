@@ -52,6 +52,7 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "interf.hpp"
 #include "farcolors.hpp"
 #include "config.hpp"
+#include "ColorTableNavigation.hpp"
 
 #include "VT256ColorTable.h" // For g_VT256ColorTable[VT_256COLOR_TABLE_COUNT]
 
@@ -876,41 +877,8 @@ static LONG_PTR WINAPI PickColorRGBDlgProc(HANDLE hDlg, int Msg, int Param1, LON
 		}
 
 		if (Param1 == ID_PC256_COLOR_TABLE) {
-			uint32_t &index = colorState->index;
-			switch(Param2) {
-			case KEY_LEFT:
-			case KEY_NUMPAD4:
-			case KEY_MSWHEEL_LEFT:
-				update_tab_index_and_cursor(index - 1);
-			break;
-			case KEY_RIGHT:
-			case KEY_NUMPAD6:
-			case KEY_MSWHEEL_RIGHT:
-				update_tab_index_and_cursor(index + 1);
-			break;
-			case KEY_UP:
-			case KEY_NUMPAD8:
-			case KEY_MSWHEEL_UP:
-			case KEY_PGUP:
-			case KEY_NUMPAD9:
-				update_tab_index_and_cursor(mode < 2 ? index - 64 : index - 16);
-			break;
-			case KEY_DOWN:
-			case KEY_NUMPAD2:
-			case KEY_MSWHEEL_DOWN:
-			case KEY_PGDN:
-			case KEY_NUMPAD3:
-				update_tab_index_and_cursor(mode < 2 ? index + 64 : index + 16);
-			break;
-			case KEY_HOME:
-			case KEY_NUMPAD7:
-				update_tab_index_and_cursor(0);
-			break;
-			case KEY_END:
-			case KEY_NUMPAD1:
-					update_tab_index_and_cursor(mode < 2 ? 768 - 1 : 96 - 1);
-			break;
-			}
+			const auto next = ColorTableIndex(colorState->index, mode, Param2);
+			if (next >= 0) update_tab_index_and_cursor(next);
 			break;
 		}
 	break;

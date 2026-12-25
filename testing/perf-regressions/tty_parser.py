@@ -6,6 +6,7 @@ prefix=r'''
 #include <ctime>
 #include <cstring>
 #include <vector>
+#include <string>
 #include "WinPort/WinCompat.h"
 #define WINPORT(n) n
 #define TTY_PARSED_WANTMORE size_t(0)
@@ -16,6 +17,9 @@ struct TTYInputSequenceParser {
     unsigned _iterm_last_flags=0;char _using_extension=0;
     int _iterm2_cmd_state=0;time_t _iterm2_cmd_ts=0;
     std::vector<INPUT_RECORD> _ir_pending;
+    std::string _win_double_buffer;
+    size_t TryParseAsWinTermEscapeSequence(const char*,size_t);
+    size_t TryUnwrappWinDoubleEscapeSequence(const char*,size_t);
     bool ReadUTF8InHex(const char*,size_t,wchar_t*);
     size_t TryParseAsITerm2EscapeSequence(const char*,size_t);
 };
@@ -28,10 +32,22 @@ struct TTYInputSequenceParser {
 #define TTY_PARSED_BADSEQUENCE size_t(-1)
 '''
 source=(ROOT/"WinPort/src/Backend/TTY/TTYInputSequenceParserExts.cpp").read_text()
-source=source[source.index("bool TTYInputSequenceParser::ReadUTF8InHex("):]
+source=source[source.index("static size_t ParseWinTermFields("):]
 main=r'''
 int main(){
     TTYInputSequenceParser p;
+    std::string key="[65;30;97;1;8;1_";
+    for(size_t n=0;n<key.size();n++)
+        assert(p.TryParseAsWinTermEscapeSequence(key.data(),n)==TTY_PARSED_WANTMORE);
+    assert(p.TryParseAsWinTermEscapeSequence(key.data(),key.size())==key.size());
+    assert(p._ir_pending.back().Event.KeyEvent.uChar.UnicodeChar=='a');
+    assert(p.TryUnwrappWinDoubleEscapeSequence("[;;;;;;_",8)==TTY_PARSED_BADSEQUENCE);
+    for(char ch:std::string("\x1b[<0;4;9M")){
+        auto report="[;;"+std::to_string(int(ch))+";1;;_";
+        assert(p.TryUnwrappWinDoubleEscapeSequence(report.data(),report.size())==report.size());
+    }
+    assert(p._win_double_buffer=="\x1b[<0;4;9M");
+    p._using_extension=0;
     for(const char *text:{"c080","eda080","f4908080","4142434445","1","ff","e282","e228ac"}){
         wchar_t c=0x1234;assert(!p.ReadUTF8InHex(text,strlen(text),&c));assert(c==0);
     }

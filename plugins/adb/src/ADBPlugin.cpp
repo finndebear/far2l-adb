@@ -23,6 +23,7 @@ void SetPanelTitle(wchar_t (&dst)[N], const wchar_t* src) {
 #include <unordered_map>
 #include <unordered_set>
 #include <StagedFile.h>
+#include <LocalMoveSource.h>
 #include <atomic>
 #include <cstring>
 #include <cstdarg>
@@ -87,39 +88,6 @@ static time_t GetLocalMtime(const std::string& abs_path) {
 	struct stat st{};
 	if (stat(abs_path.c_str(), &st) != 0) return 0;
 	return st.st_mtime;
-}
-
-static bool RemoveLocalPathRecursively(const std::string& path) {
-	struct stat st = {};
-	if (lstat(path.c_str(), &st) != 0) {
-		return false;
-	}
-	if (S_ISDIR(st.st_mode)) {
-		DIR* dir = opendir(path.c_str());
-		if (!dir) {
-			return false;
-		}
-		bool ok = true;
-		while (true) {
-			dirent* ent = readdir(dir);
-			if (!ent) {
-				break;
-			}
-			if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) {
-				continue;
-			}
-			if (!RemoveLocalPathRecursively(path + "/" + ent->d_name)) {
-				ok = false;
-				break;
-			}
-		}
-		closedir(dir);
-		if (!ok) {
-			return false;
-		}
-		return rmdir(path.c_str()) == 0;
-	}
-	return unlink(path.c_str()) == 0;
 }
 
 // --- destination parser tunables ---
@@ -717,7 +685,7 @@ bool ADBPlugin::CrossPanelCopyMoveSameDevice(bool move)
 			int overwriteMode = 0;
 			std::vector<int> per_action(items.size(), CA_PROCEED);
 			std::vector<std::string> renamed(items.size());
-			std::vector<bool> replace(items.size());
+			std::vector<ApprovedDestination> replace(items.size());
 			std::unordered_set<std::string> planned;
 			std::set<std::pair<dev_t, ino_t>> original_destinations;
 			for (const auto& item : items) {
@@ -746,8 +714,8 @@ bool ADBPlugin::CrossPanelCopyMoveSameDevice(bool move)
 				                         MakeOverwriteViewer(nullptr, localDst, isDir));
 				if (act == CA_ABORT) return true;
 				per_action[i] = act;
-				replace[i] = act == CA_PROCEED || act == CA_NEWER;
-				if (replace[i] && !original_destinations.emplace(st.st_dev, st.st_ino).second) {
+				if (act == CA_PROCEED || act == CA_NEWER) replace[i] = ApprovedDestination(st);
+				if (replace[i].exists && !original_destinations.emplace(st.st_dev, st.st_ino).second) {
 					WINPORT(SetLastError)(EEXIST);
 					return true;
 				}
@@ -779,7 +747,7 @@ bool ADBPlugin::CrossPanelCopyMoveSameDevice(bool move)
 				u.is_directory = isDir;
 				u.total_bytes = t.total_bytes;
 				u.total_files = t.total_files;
-				u.execute = [adb, srcPath, localDst, isDir, move_cap, only_newer, replace = bool(replace[i]), idx = std::move(t.idx)](ProgressTracker& tr) -> int {
+				u.execute = [adb, srcPath, localDst, isDir, move_cap, only_newer, replace = replace[i], idx = std::move(t.idx)](ProgressTracker& tr) -> int {
 					if (only_newer) {
 						time_t s = GetAdbMtime(*adb, srcPath);
 						time_t d = GetLocalMtime(localDst);
@@ -952,19 +920,6 @@ bool ADBPlugin::CrossPanelCopyMoveSameDevice(bool move)
 	}
 
 	if (!needFallback.empty()) {
-		const char* tmpDir = getenv("TMPDIR");
-		if (!tmpDir) tmpDir = "/tmp";
-		char tmpTpl[PATH_MAX];
-		snprintf(tmpTpl, sizeof(tmpTpl), "%s/adb_crossload_XXXXXX", tmpDir);
-		char* tmpBase = mkdtemp(tmpTpl);
-		if (!tmpBase) {
-			WINPORT(SetLastError)(lastErr != 0 ? lastErr : EIO);
-			return TRUE;
-		}
-		const std::string tmpRoot = tmpBase;
-		DBG("CrossPanelCopyMoveSameDevice fallback via host tmp=%s items=%zu\n",
-			tmpRoot.c_str(), needFallback.size());
-
 		std::wstring popTitle = move ? Lng(MMoveOnDevice) : Lng(MCopyOnDevice);
 
 		std::vector<WorkUnit> units;
@@ -973,7 +928,6 @@ bool ADBPlugin::CrossPanelCopyMoveSameDevice(bool move)
 		auto dstAdb = dst->_adbDevice;
 		const std::string srcDirCap = srcDir;
 		const std::string dstDirCap = dstDir;
-		const std::string tmpRootCap = tmpRoot;
 
 		// Pre-scan source dirs — fallback = tmp roundtrip, needs per-file map for PushDirectory idx-lookup.
 		std::vector<std::string> fbDirs;
@@ -985,7 +939,6 @@ bool ADBPlugin::CrossPanelCopyMoveSameDevice(bool move)
 			const auto& it = items[idx];
 			const bool needOverwrite = overwrite[idx];
 			const std::string srcPath = ADBUtils::JoinPath(srcDirCap, it.name);
-			const std::string tmpPath = ADBUtils::JoinPath(tmpRootCap, it.name);
 			const std::string dstPath = !rename_override[idx].empty() ? rename_override[idx]
 			                          : (rename_mode ? rename_dst
 			                                        : ADBUtils::JoinPath(dstDirCap, it.name));
@@ -998,7 +951,10 @@ bool ADBPlugin::CrossPanelCopyMoveSameDevice(bool move)
 			u.total_bytes = ut.total_bytes;
 			u.total_files = ut.total_files;
 			u.execute = [srcAdb, dstAdb, isDir, move, needOverwrite,
-			             srcPath, tmpPath, dstPath, idxMap = std::move(ut.idx)](ProgressTracker& tr) -> int {
+			             srcPath, dstPath, idxMap = std::move(ut.idx)](ProgressTracker& tr) -> int {
+				StagedFile stage(InMyTemp("adb-copy"));
+				if (!stage) return errno ? errno : EIO;
+				const auto &tmpPath = stage.Path();
 				auto onAbort = [&]() { return tr.Aborted(); };
 				auto displayCb = [&](int pct, const std::string& path) {
 					tr.TickDisplayOnly(pct, path);
@@ -1016,7 +972,6 @@ bool ADBPlugin::CrossPanelCopyMoveSameDevice(bool move)
 					return isDir ? dstAdb->PushDirectory(tmpPath, dstPath, pushCb, onAbort)
 					: dstAdb->PushFile(tmpPath, dstPath, pushCb, onAbort);
 				});
-				(void)RemoveLocalPathRecursively(tmpPath);
 				if (pushRc != 0) return pushRc;
 
 				if (move) {
@@ -1033,7 +988,6 @@ bool ADBPlugin::CrossPanelCopyMoveSameDevice(bool move)
 		                   std::move(units));
 		okCount += br.success_count;
 		if (br.last_error != 0) lastErr = br.last_error;
-		(void)RemoveLocalPathRecursively(tmpRoot);
 	}
 
 	if (okCount > 0) {
@@ -1131,7 +1085,7 @@ bool ADBPlugin::ShiftF5CopyInPlace() {
 			int overwriteMode = 0;
 			std::vector<int> per_action(items.size(), CA_PROCEED);
 			std::vector<std::string> renamed(items.size());
-			std::vector<bool> replace(items.size());
+			std::vector<ApprovedDestination> replace(items.size());
 			std::unordered_set<std::string> planned;
 			std::set<std::pair<dev_t, ino_t>> original_destinations;
 			for (const auto& item : items) {
@@ -1160,8 +1114,8 @@ bool ADBPlugin::ShiftF5CopyInPlace() {
 				                         MakeOverwriteViewer(nullptr, localDst, isDir));
 				if (act == CA_ABORT) return true;
 				per_action[i] = act;
-				replace[i] = act == CA_PROCEED || act == CA_NEWER;
-				if (replace[i] && !original_destinations.emplace(st.st_dev, st.st_ino).second) {
+				if (act == CA_PROCEED || act == CA_NEWER) replace[i] = ApprovedDestination(st);
+				if (replace[i].exists && !original_destinations.emplace(st.st_dev, st.st_ino).second) {
 					WINPORT(SetLastError)(EEXIST);
 					return true;
 				}
@@ -1195,7 +1149,7 @@ bool ADBPlugin::ShiftF5CopyInPlace() {
 				u.is_directory = isDir;
 				u.total_bytes = ut.total_bytes;
 				u.total_files = ut.total_files;
-				u.execute = [adb, srcCap, localDst, isDir, only_newer, replace = bool(replace[i]), idx = std::move(ut.idx)](ProgressTracker& tr) -> int {
+				u.execute = [adb, srcCap, localDst, isDir, only_newer, replace = replace[i], idx = std::move(ut.idx)](ProgressTracker& tr) -> int {
 					if (only_newer) {
 						time_t s = GetAdbMtime(*adb, srcCap);
 						time_t d = GetLocalMtime(localDst);
@@ -1401,65 +1355,53 @@ bool ADBPlugin::ShiftF5CopyInPlace() {
 	}
 
 	if (!needFallback.empty()) {
-		const char* tmpDir = getenv("TMPDIR");
-		if (!tmpDir) tmpDir = "/tmp";
-		char tmpTpl[PATH_MAX];
-		snprintf(tmpTpl, sizeof(tmpTpl), "%s/adb_shiftf5_XXXXXX", tmpDir);
-		char* tmpBase = mkdtemp(tmpTpl);
-		if (tmpBase) {
-			const std::string tmpRoot = tmpBase;
-			DBG("ShiftF5: host-mediated fallback for %zu item(s) tmp=%s\n",
-				needFallback.size(), tmpRoot.c_str());
+		std::vector<std::string> fbDirs;
+		for (size_t idx : needFallback) if (plan[idx].is_dir) fbDirs.push_back(plan[idx].src_path);
+		auto fbDirInfo = PrescanDeviceDirs(fbDirs);
 
-			std::vector<std::string> fbDirs;
-			for (size_t idx : needFallback) if (plan[idx].is_dir) fbDirs.push_back(plan[idx].src_path);
-			auto fbDirInfo = PrescanDeviceDirs(fbDirs);
+		std::vector<WorkUnit> units;
+		units.reserve(needFallback.size());
+		auto adb = _adbDevice;
+		for (size_t idx : needFallback) {
+			auto& p = plan[idx];
+			const bool isDir = p.is_dir;
+			auto ut = ComputeUnitTotals(p.src_path, isDir, p.size, fbDirInfo);
+			const std::string srcPathCap = p.src_path;
+			const std::string dstPathCap = p.dst_path;
 
-			std::vector<WorkUnit> units;
-			units.reserve(needFallback.size());
-			auto adb = _adbDevice;
-			const std::string tmpRootCap = tmpRoot;
-			for (size_t idx : needFallback) {
-				auto& p = plan[idx];
-				const bool isDir = p.is_dir;
-				auto ut = ComputeUnitTotals(p.src_path, isDir, p.size, fbDirInfo);
-				const std::string staged = ADBUtils::JoinPath(tmpRootCap, p.new_name);
-				const std::string srcPathCap = p.src_path;
-				const std::string dstPathCap = p.dst_path;
-
-				WorkUnit u;
-				u.display_name = StrMB2Wide(p.new_name);
-				u.is_directory = isDir;
-				u.total_bytes = ut.total_bytes;
-				u.total_files = ut.total_files;
-				u.execute = [adb, isDir, overwrite = p.overwrite, srcPathCap, staged, dstPathCap, idxMap = std::move(ut.idx)](ProgressTracker& tr) -> int {
-					auto onAbort = [&]() { return tr.Aborted(); };
-					auto displayCb = [&](int pct, const std::string& path) {
-						tr.TickDisplayOnly(pct, path);
-					};
-					int pullRc = isDir
-						? adb->PullDirectory(srcPathCap, staged, displayCb, onAbort)
-						: adb->PullFile(srcPathCap, staged, displayCb, onAbort);
-					if (pullRc != 0) return pullRc;
-
-					tr.Reset();
-					auto pushCb = [&, isDir](int pct, const std::string& path) {
-						tr.Tick(pct, path, isDir ? LookupSubitemSize(idxMap, path) : 0);
-					};
-					int pushRc = ReplaceAdbObject(*adb, dstPathCap, AsideName(dstPathCap), overwrite, [&]() {
-						return isDir ? adb->PushDirectory(staged, dstPathCap, pushCb, onAbort)
-						: adb->PushFile(staged, dstPathCap, pushCb, onAbort);
-					});
-					(void)RemoveLocalPathRecursively(staged);
-					return pushRc;
+			WorkUnit u;
+			u.display_name = StrMB2Wide(p.new_name);
+			u.is_directory = isDir;
+			u.total_bytes = ut.total_bytes;
+			u.total_files = ut.total_files;
+			u.execute = [adb, isDir, overwrite = p.overwrite, srcPathCap, dstPathCap, idxMap = std::move(ut.idx)](ProgressTracker& tr) -> int {
+				StagedFile stage(InMyTemp("adb-copy"));
+				if (!stage) return errno ? errno : EIO;
+				const auto &staged = stage.Path();
+				auto onAbort = [&]() { return tr.Aborted(); };
+				auto displayCb = [&](int pct, const std::string& path) {
+					tr.TickDisplayOnly(pct, path);
 				};
-				units.push_back(std::move(u));
-			}
-			auto br = RunBatch(Lng(MCopyOnDevice), L"", L"", std::move(units));
-			okCount += br.success_count;
-			if (br.last_error != 0) lastErr = br.last_error;
-			(void)RemoveLocalPathRecursively(tmpRoot);
+				int pullRc = isDir
+					? adb->PullDirectory(srcPathCap, staged, displayCb, onAbort)
+					: adb->PullFile(srcPathCap, staged, displayCb, onAbort);
+				if (pullRc != 0) return pullRc;
+
+				tr.Reset();
+				auto pushCb = [&, isDir](int pct, const std::string& path) {
+					tr.Tick(pct, path, isDir ? LookupSubitemSize(idxMap, path) : 0);
+				};
+				int pushRc = ReplaceAdbObject(*adb, dstPathCap, AsideName(dstPathCap), overwrite, [&]() {
+					return isDir ? adb->PushDirectory(staged, dstPathCap, pushCb, onAbort)
+					: adb->PushFile(staged, dstPathCap, pushCb, onAbort);
+				});
+				return pushRc;
+			};
+			units.push_back(std::move(u));
 		}
+		auto br = RunBatch(Lng(MCopyOnDevice), L"", L"", std::move(units));
+		okCount += br.success_count;
+		if (br.last_error != 0) lastErr = br.last_error;
 	}
 
 	if (okCount == 0 && lastErr != 0) {
@@ -1517,7 +1459,7 @@ bool ADBPlugin::ShiftF6Rename() {
 			}
 			// Single-item collision check.
 			bool only_newer = false;
-			bool replace = false;
+			ApprovedDestination replace;
 			struct stat st{};
 			if (lstat(localDst.c_str(), &st) == 0) {
 				int overwriteMode = 0;
@@ -1532,7 +1474,7 @@ bool ADBPlugin::ShiftF6Rename() {
 				                         MakeOverwriteViewer(_adbDevice, srcPath,  it.is_dir),
 				                         MakeOverwriteViewer(nullptr,    localDst, it.is_dir));
 				if (act == CA_ABORT || act == CA_SKIP) return true;
-				replace = act != CA_RENAME;
+				if (act != CA_RENAME) replace = ApprovedDestination(st);
 				if (act == CA_RENAME) {
 					std::string fresh = FindFreeLocalName(localDst);
 					if (fresh.empty()) return true;
@@ -2332,38 +2274,10 @@ int ADBPlugin::GetFiles(PluginPanelItem *PanelItem, int ItemsNumber, int Move, c
 			dirsToScan.push_back(ADBUtils::JoinPath(GetCurrentDevicePath(), fileName));
 		}
 	}
-	std::map<std::string, std::unordered_map<std::string, uint64_t>> batchSizes;
-	if (!dirsToScan.empty()) {
-		_adbDevice->BatchDirectoryFileSizes(dirsToScan, batchSizes);
-	}
-
-	uint64_t totalBytes = 0, totalFiles = 0;
-	std::map<std::string, DirMeta> dirMetas;
-	for (int i = 0; i < ItemsNumber; i++) {
-		if (PanelItem[i].FindData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-			std::string fileName = StrWide2MB(PanelItem[i].FindData.lpwszFileName);
-			std::string devicePath = ADBUtils::JoinPath(GetCurrentDevicePath(), fileName);
-			DirMeta dm;
-			auto it = batchSizes.find(devicePath);
-			if (it != batchSizes.end()) {
-				dm.file_sizes = std::move(it->second);
-				dm.file_count = dm.file_sizes.size();
-				for (const auto& kv : dm.file_sizes) dm.total_size += kv.second;
-			}
-			DBG("GetFiles batched dir='%s' files=%llu bytes=%llu\n", devicePath.c_str(),
-				(unsigned long long)dm.file_count, (unsigned long long)dm.total_size);
-			totalBytes += dm.total_size;
-			totalFiles += dm.file_count;
-			dirMetas[devicePath] = std::move(dm);
-		} else {
-			totalBytes += PanelItem[i].FindData.nFileSize;
-			totalFiles++;
-		}
-	}
+	auto dirMetas = PrescanDeviceDirs(dirsToScan);
 
 	return RunTransfer(PanelItem, ItemsNumber, false, Move != 0,
-	                   destPath, GetCurrentDevicePath(), dirMetas,
-	                   totalBytes, totalFiles, OpMode);
+	                   destPath, GetCurrentDevicePath(), dirMetas, OpMode);
 }
 
 int ADBPlugin::PutFiles(PluginPanelItem *PanelItem, int ItemsNumber, int Move, const wchar_t *SrcPath, int OpMode) {
@@ -2375,10 +2289,6 @@ int ADBPlugin::PutFiles(PluginPanelItem *PanelItem, int ItemsNumber, int Move, c
 
 	std::string srcPath = StrWide2MB(SrcPath);
 
-	// PutFiles: far2l's ShellCopy already prompts collisions — don't double-prompt.
-
-	uint64_t totalBytes = 0;
-	uint64_t totalFiles = 0;
 	std::map<std::string, DirMeta> dirMetas;
 
 	try {
@@ -2390,16 +2300,12 @@ int ADBPlugin::PutFiles(PluginPanelItem *PanelItem, int ItemsNumber, int Move, c
 				DirMeta dm;
 				dm.total_size = 0;
 				dm.file_count = 0;
-				ScanLocalDirectory(localPath, dm.total_size, dm.file_count, &dm.file_sizes);
-				totalBytes += dm.total_size;
-				totalFiles += dm.file_count;
+				ScanLocalDirectory(localPath, dm.total_size, dm.file_count, dm.file_sizes.get());
 				DBG("PutFiles scan dir='%s' files=%llu bytes=%llu sizes_map=%zu\n",
 					localPath.c_str(), (unsigned long long)dm.file_count,
-					(unsigned long long)dm.total_size, dm.file_sizes.size());
+					(unsigned long long)dm.total_size, dm.file_sizes->size());
 				dirMetas[localPath] = std::move(dm);
 			} else {
-				totalBytes += PanelItem[i].FindData.nFileSize;
-				totalFiles++;
 				DBG("PutFiles scan file='%s' size=%llu\n", localPath.c_str(),
 					(unsigned long long)PanelItem[i].FindData.nFileSize);
 			}
@@ -2409,12 +2315,8 @@ int ADBPlugin::PutFiles(PluginPanelItem *PanelItem, int ItemsNumber, int Move, c
 		WINPORT(SetLastError)(EIO);
 		return FALSE;
 	}
-	DBG("PutFiles pre-scan TOTAL items=%d files=%llu bytes=%llu\n",
-		ItemsNumber, (unsigned long long)totalFiles, (unsigned long long)totalBytes);
-
 	return RunTransfer(PanelItem, ItemsNumber, true, Move != 0,
-	                   srcPath, GetCurrentDevicePath(), dirMetas,
-	                   totalBytes, totalFiles, OpMode);
+	                   srcPath, GetCurrentDevicePath(), dirMetas, OpMode);
 }
 
 std::map<std::string, ADBPlugin::DirMeta> ADBPlugin::PrescanDeviceDirs(const std::vector<std::string>& dirs)
@@ -2431,9 +2333,9 @@ std::map<std::string, ADBPlugin::DirMeta> ADBPlugin::PrescanDeviceDirs(const std
 #endif
 	for (auto& kv : raw) {
 		DirMeta dm;
-		dm.file_sizes = std::move(kv.second);
-		dm.file_count = dm.file_sizes.size();
-		for (const auto& fk : dm.file_sizes) dm.total_size += fk.second;
+		*dm.file_sizes = std::move(kv.second);
+		dm.file_count = dm.file_sizes->size();
+		for (const auto& fk : *dm.file_sizes) dm.total_size += fk.second;
 #if defined(DEBUG) || defined(_DEBUG)
 		total_files += dm.file_count;
 		total_bytes += dm.total_size;
@@ -2479,16 +2381,30 @@ ADBPlugin::UnitTotals ADBPlugin::ComputeUnitTotals(
 int ADBPlugin::RunTransfer(PluginPanelItem *items, int itemsCount, bool is_upload, bool move,
                            const std::string& localDir, const std::string& deviceDir,
                            const std::map<std::string, DirMeta>& dirMetas,
-                           uint64_t totalBytes, uint64_t totalFiles, int OpMode)
+                           int OpMode)
 {
 	int successCount = 0;
 	int lastErrorCode = 0;
 	auto adb = _adbDevice;
 	std::unordered_set<std::string> planned;
+	std::vector<std::string> devicePaths;
+	std::vector<ADBDevice::Destination> destinations;
 	for (int i = 0; i < itemsCount; ++i) {
 		const auto name = StrWide2MB(items[i].FindData.lpwszFileName);
 		if (!IsLocalFileName(name) || !planned.insert(ADBUtils::JoinPath(is_upload ? deviceDir : localDir, name)).second) {
 			WINPORT(SetLastError)(EINVAL);
+			return FALSE;
+		}
+		if (is_upload) devicePaths.emplace_back(ADBUtils::JoinPath(deviceDir, name));
+	}
+	if (is_upload) {
+		try {
+			if (!adb->QueryDestinations(devicePaths, destinations)) {
+				WINPORT(SetLastError)(EIO);
+				return FALSE;
+			}
+		} catch (const std::exception&) {
+			WINPORT(SetLastError)(EIO);
 			return FALSE;
 		}
 	}
@@ -2502,9 +2418,17 @@ int ADBPlugin::RunTransfer(PluginPanelItem *items, int itemsCount, bool is_uploa
 				std::string devicePath = ADBUtils::JoinPath(deviceDir, fileName);
 				bool isDir = (items[i].FindData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
 
+				LocalMoveSource source;
+				if (is_upload && move) {
+					if (int error = source.Capture(localPath)) {
+						lastErrorCode = error;
+						continue;
+					}
+				}
 				int result;
 				if (is_upload) {
-					result = ReplaceAdbObject(*adb, devicePath, AsideName(devicePath), adb->FileExists(devicePath), [&]() {
+					result = adb->CheckDestination(devicePath, destinations[i]);
+					if (!result) result = ReplaceAdbObject(*adb, devicePath, AsideName(devicePath), !destinations[i].version.empty(), [&]() {
 						return isDir ? adb->PushDirectory(localPath, devicePath)
 					               : adb->PushFile(localPath, devicePath);
 					});
@@ -2514,7 +2438,7 @@ int ADBPlugin::RunTransfer(PluginPanelItem *items, int itemsCount, bool is_uploa
 				}
 
 				if (result == 0 && move) {
-					result = is_upload ? (RemoveLocalPathRecursively(localPath) ? 0 : EIO)
+					result = is_upload ? source.RemoveTransferred()
 					                   : (isDir ? adb->DeleteDirectory(devicePath) : adb->DeleteFile(devicePath));
 				}
 				if (result == 0) ++successCount;
@@ -2551,7 +2475,7 @@ int ADBPlugin::RunTransfer(PluginPanelItem *items, int itemsCount, bool is_uploa
 			bool dst_exists;
 			struct stat prior{};
 			if (is_upload) {
-				dst_exists = adb->FileExists(devicePath);
+				dst_exists = !destinations[i].version.empty();
 			} else {
 				dst_exists = (lstat(localPath.c_str(), &prior) == 0);
 			}
@@ -2566,7 +2490,12 @@ int ADBPlugin::RunTransfer(PluginPanelItem *items, int itemsCount, bool is_uploa
 				uint64_t src_size = 0, dst_size = 0;
 				int64_t src_mtime = 0, dst_mtime = 0;
 				FillFileMeta(src_adb, src_path, isDir, src_size, src_mtime);
-				FillFileMeta(dst_adb, dst_path, isDir, dst_size, dst_mtime);
+				if (is_upload) {
+					if (!isDir) {
+						dst_size = destinations[i].size;
+						dst_mtime = destinations[i].mtime;
+					}
+				} else FillFileMeta(dst_adb, dst_path, isDir, dst_size, dst_mtime);
 				ProgressState dummyState;
 				const int action = CheckOverwrite(
 					StrMB2Wide(dst_path),
@@ -2584,7 +2513,7 @@ int ADBPlugin::RunTransfer(PluginPanelItem *items, int itemsCount, bool is_uploa
 					dst_exists = false;  // new name is free
 				} else if (action == CA_NEWER) {
 					const time_t srcMt = is_upload ? GetLocalMtime(localPath) : GetAdbMtime(*adb, devicePath);
-					const time_t dstMt = is_upload ? GetAdbMtime(*adb, devicePath) : GetLocalMtime(localPath);
+					const time_t dstMt = is_upload ? destinations[i].mtime : GetLocalMtime(localPath);
 					if (srcMt > 0 && dstMt > 0 && srcMt <= dstMt) continue;
 					// else: fall through as overwrite
 				}
@@ -2607,6 +2536,8 @@ int ADBPlugin::RunTransfer(PluginPanelItem *items, int itemsCount, bool is_uploa
 
 			u.execute = [adb, is_upload, isDir, move, dst_exists,
 			             localPath, devicePath,
+			             expected = is_upload && dst_exists ? destinations[i] : ADBDevice::Destination{},
+			             approved = !is_upload && dst_exists ? ApprovedDestination(prior) : ApprovedDestination{},
 			             itemSize, idx = std::move(idx)](ProgressTracker& tr) -> int {
 				DBG("RunTransfer unit: is_upload=%d isDir=%d dst_exists=%d local='%s' device='%s'\n",
 					is_upload, isDir, dst_exists, localPath.c_str(), devicePath.c_str());
@@ -2621,21 +2552,26 @@ int ADBPlugin::RunTransfer(PluginPanelItem *items, int itemsCount, bool is_uploa
 				};
 				auto onAbort = [&]() { return tr.Aborted(); };
 
+				LocalMoveSource source;
+				if (is_upload && move) {
+					if (int error = source.Capture(localPath)) return error;
+				}
 				int rc;
 				if (is_upload) {
+					if (int error = adb->CheckDestination(activeDevice, expected)) return error;
 					rc = ReplaceAdbObject(*adb, activeDevice, AsideName(activeDevice), dst_exists, [&]() {
 						return isDir ? adb->PushDirectory(activeLocal, activeDevice, cb, onAbort)
 						: adb->PushFile(activeLocal, activeDevice, cb, onAbort);
 					});
 				} else {
 					rc = isDir
-						? adb->PullDirectory(activeDevice, activeLocal, cb, onAbort, dst_exists)
-						: adb->PullFile(activeDevice, activeLocal, cb, onAbort, dst_exists);
+						? adb->PullDirectory(activeDevice, activeLocal, cb, onAbort, approved)
+						: adb->PullFile(activeDevice, activeLocal, cb, onAbort, approved);
 				}
 
 				// Move: delete original src on success (rename only mutates dst).
 				if (rc == 0 && move) {
-					return is_upload ? (RemoveLocalPathRecursively(localPath) ? 0 : EIO)
+					return is_upload ? source.RemoveTransferred()
 					                 : (isDir ? adb->DeleteDirectory(devicePath) : adb->DeleteFile(devicePath));
 				}
 				return rc;
@@ -2656,6 +2592,7 @@ int ADBPlugin::RunTransfer(PluginPanelItem *items, int itemsCount, bool is_uploa
 	if (successCount == 0) {
 		WINPORT(SetLastError)(lastErrorCode);
 	}
+	if ((OpMode & OPM_SILENT) && successCount != itemsCount) return FALSE;
 	return (successCount > 0) ? TRUE : FALSE;
 }
 

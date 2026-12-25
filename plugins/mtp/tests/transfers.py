@@ -5,7 +5,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'testing/perf-regre
 from common import ROOT, section, check
 prefix = r'''
 #include <unistd.h>
+#include <fstream>
+#include <LocalMoveSource.h>
+#include "plugins/mtp/src/DownloadPlan.h"
+#include "utils/src/StagedFile.cpp"
+std::string tempdir;
+std::string JoinPath(const std::string& path,const std::string& name){return path+"/"+name;}
+std::string InMyTemp(const char* name){return JoinPath(tempdir,name);}
 #include "plugins/mtp/src/ObjectReplacement.h"
+#include "plugins/mtp/src/DestinationIndex.h"
 #include <algorithm>
 #include <map>
 #include <vector>
@@ -31,6 +39,7 @@ std::wstring StrMB2Wide(const std::string& s){return {s.begin(),s.end()};}
 std::string AsideName(const std::string& s){return s+".aside";}
 int MapErrorToErrno(const proto::Status&){return EIO;}
 struct ProgressTracker {
+ void SetDisplayOnly(bool){} void Reset(){} void TickDisplayOnly(uint64_t,uint64_t,const std::string&){}
  void MarkSkipped(){} void PinNearDone(const std::string&){} void HaltBatch(){}
  bool Aborted(){return false;} void Tick(uint64_t,uint64_t,const std::string&){} void CompleteFile(uint64_t){}
 };
@@ -38,7 +47,26 @@ struct WorkUnit {
  std::wstring display_name;bool is_directory=false;uint64_t total_bytes=0,total_files=0;
  std::function<int(ProgressTracker&)> execute;
 };
+struct OverwriteDialog {
+ using ViewFn=std::function<void()>;
+ enum {D_CANCEL,D_OVERWRITE,D_RENAME};
+ static inline std::wstring name;
+ template<class... Args> static int AskSticky(const std::wstring& target,Args&&...){
+    name=target;return D_OVERWRITE;
+ }
+};
+void SetErrorFromStatus(proto::Status){assert(false);}
+void SetLastError(int){assert(false);}
+#define WINPORT(name) name
 struct Backend {
+ bool StorageIsCaseInsensitive(uint32_t){return true;}
+ auto Stat(uint32_t h){return proto::Result<proto::ObjectEntry>::Success(objects.at(h));}
+ std::function<void()> after_upload;
+ std::string uploaded_name, downloaded_path;
+ template<class F> proto::Status Download(uint32_t h,const std::string& path,F,proto::CancellationToken){
+   assert(h==1);downloaded_path=path;
+   std::ofstream(path)<<"abc";return proto::OkStatus();
+ }
  bool NamesEqual(uint32_t,const std::string& a,const std::string& b){return !strcasecmp(a.c_str(),b.c_str());}
  std::map<uint32_t,proto::ObjectEntry> objects;unsigned uploads=0; bool supports_move=false; bool fail_rename=false, fail_delete=false, fail_upload=false;
  proto::Status Rename(uint32_t h,const std::string& s){if(fail_rename)return proto::Status::Failure(proto::ErrorCode::Io,"rename failed");objects[h].name=s;return proto::OkStatus();}
@@ -47,7 +75,14 @@ struct Backend {
  proto::Result<uint32_t> CopyObject(uint32_t,uint32_t,uint32_t){return proto::Result<uint32_t>::Failure(proto::ErrorCode::Unsupported,"no CopyObject");}
  proto::Result<std::vector<proto::ObjectEntry>> ListChildren(uint32_t,uint32_t parent){std::vector<proto::ObjectEntry> v;for(auto& p:objects)if(p.second.parent==parent)v.push_back(p.second);return proto::Result<decltype(v)>::Success(v);}
  proto::Result<uint32_t> MakeDirectory(const std::string&,uint32_t,uint32_t){return proto::Result<uint32_t>::Success(42);}
- template<class F> proto::Status Upload(const std::string&,const std::string&,uint32_t,uint32_t,F,proto::CancellationToken){++uploads;if(fail_upload)return proto::Status::Failure(proto::ErrorCode::Cancelled,"cancelled");return proto::OkStatus();}
+ template<class F> proto::Status Upload(const std::string& path,const std::string& name,uint32_t,uint32_t,F,proto::CancellationToken){
+   uploaded_name=name;
+   if(path==downloaded_path){std::string text;std::ifstream(path)>>text;assert(text=="abc");}
+   ++uploads;
+   if(fail_upload)return proto::Status::Failure(proto::ErrorCode::Cancelled,"cancelled");
+   if(after_upload)after_upload();
+   return proto::OkStatus();
+ }
 };
 struct MTPPlugin {
  std::shared_ptr<Backend> _backend=std::make_shared<Backend>();
@@ -55,12 +90,51 @@ struct MTPPlugin {
  struct HostFallbackItem{uint32_t src_handle;proto::ObjectEntry src_stat;uint32_t dst_storage_id,dst_parent;std::string dst_name;uint64_t total_bytes=0,total_files=0;uint32_t approved_handle=0;};
  struct DeviceCopyItem{uint32_t handle;proto::ObjectEntry stat;RecursiveStats rstats;std::string target_name;bool skip=false;std::optional<proto::ObjectEntry> overwrite;};
  struct DeviceCopyCtx{MTPPlugin* dst;std::vector<HostFallbackItem>* fallback;proto::Status* hard_err;bool move;uint32_t dst_storage,dst_parent;};
+ bool Prepare(bool move,DeviceCopyItem& selected);
+ RecursiveStats ComputeRecursiveStats(uint32_t,uint32_t){assert(false);}
+ uint64_t ComputeRecursiveSize(uint32_t,uint32_t){assert(false);}
+ OverwriteDialog::ViewFn ViewDeviceFileCallback(uint32_t,const std::string&){return {};}
  WorkUnit MakeDeviceCopyMoveUnit(const DeviceCopyItem&,const RecursiveStats&,const DeviceCopyCtx&);
+ proto::Status DownloadRecursive(uint32_t,const std::string&,proto::CancellationToken,ProgressTracker*,const DownloadPlan&);
+ proto::Status ManualCopyViaHostInline(uint32_t,const proto::ObjectEntry&,uint32_t,uint32_t,const std::string&,uint32_t,
+                                        ProgressTracker&,DownloadPlan&,proto::CancellationToken,proto::CancellationSource*);
+ int MoveFolder(const std::string&,ProgressTracker&);
  proto::Status UploadRecursive(const std::string&,const std::string&,uint32_t,uint32_t,proto::CancellationToken,proto::CancellationSource*,ProgressTracker*);
 };
 '''
+prepare = r'''
+bool MTPPlugin::Prepare(bool move,DeviceCopyItem& selected){
+ auto* dst=this;
+ std::vector<uint32_t> handles{1};
+ std::string firstName=_backend->objects.at(1).name,user_path="b.txt",requested_name;
+ uint32_t dst_storage=1,dst_parent=0;
+ {
+    struct {std::string basename;} resolved{user_path};
+''' + section('plugins/mtp/src/MTPPlugin.cpp','        const bool trailing_sep = !user_path.empty()', '    // First pass: device CopyObject/MoveObject') + r'''
+ assert(work.size()==1);
+ selected=work.front();
+ return false;
+}
+'''
+move_folder = r'''
+int MTPPlugin::MoveFolder(const std::string& localPath,ProgressTracker& progress){
+ WorkUnit u;
+ const auto fileName=std::string("folder");
+ const bool isDir=true,move=true,needOverwriteDelete=false;
+ uint32_t _current_storage_id=1,_current_parent=0;
+ uint64_t fsize=0;
+ int lastErr=0; auto *p_lastErr=&lastErr;
+ proto::CancellationSource cancel;
+ auto cancel_tok=cancel.Token(); auto *cs=&cancel;
+ DestinationIndex existing({},false);auto *ebn=&existing;
+''' + section('plugins/mtp/src/MTPPlugin.cpp','        u.execute = [this, fileName, localPath, isDir, fsize,',
+              '        units.push_back(std::move(u));') + r'''
+ return u.execute(progress);
+}
+'''
 main = r'''
 int main(int argc,char** argv){
+ tempdir=argv[1];
  MTPPlugin p;ProgressTracker tr;
  proto::ObjectEntry src;src.handle=1;src.name="same.txt";src.size=3;src.parent=100;
  proto::ObjectEntry dst=src;dst.handle=2;dst.parent=0;
@@ -69,10 +143,45 @@ int main(int argc,char** argv){
  std::vector<MTPPlugin::HostFallbackItem> fallback;auto err=proto::OkStatus();
  MTPPlugin::DeviceCopyCtx ctx{&p,&fallback,&err,false,1,0};
  MTPPlugin::DeviceCopyItem item{1,src,{3,1},"",false,dst};
+ auto self=item;self.overwrite=src;
+ auto move=ctx;move.move=true;move.dst_parent=src.parent;
+ p._backend->supports_move=true;
+ assert(p.MakeDeviceCopyMoveUnit(self,{3,1},move).execute(tr)==0);
+ assert(p._backend->objects.at(1).name==src.name && fallback.empty());
+ p._backend->supports_move=false;
  auto unit=p.MakeDeviceCopyMoveUnit(item,{3,1},ctx);int rc=unit.execute(tr);
  printf("MTP Unsupported CopyObject: rc=%d fallback=%zu original_destination_exists=%d\n",rc,fallback.size(),int(p._backend->objects.count(2)));
  assert(rc==0 && fallback.size()==1 && p._backend->objects.count(2) && p._backend->objects.at(2).name==dst.name);
  assert(fallback.front().approved_handle==2);
+ // Both overwrite and free-name transfers must keep the requested name on fallback.
+ for(bool moving:{false,true})for(bool conflict:{false,true}){
+    if(conflict)p._backend->objects.at(2).name="b.txt";
+    OverwriteDialog::name.clear();
+    MTPPlugin::DeviceCopyItem renamed{};
+    assert(!p.Prepare(moving,renamed));
+    assert(renamed.target_name=="b.txt" && bool(renamed.overwrite)==conflict);
+    assert(OverwriteDialog::name==(conflict?L"b.txt":L""));
+    ctx.move=moving;fallback.clear();
+    auto job=p.MakeDeviceCopyMoveUnit(renamed,{3,1},ctx);
+    assert(job.display_name==L"b.txt" && job.execute(tr)==0);
+    assert(fallback.size()==1 && fallback.front().dst_name=="b.txt" && fallback.front().approved_handle==(conflict?2:0));
+    assert(p._backend->objects.at(1).name==src.name);
+    const auto& task=fallback.front();
+    auto host=[&]{
+       DownloadPlan plan;proto::CancellationSource cancel;
+       return p.ManualCopyViaHostInline(task.src_handle,task.src_stat,task.dst_storage_id,task.dst_parent,
+            task.dst_name,task.approved_handle,tr,plan,cancel.Token(),&cancel);
+    };
+    p._backend->fail_upload=true;
+    assert(!host().ok && p._backend->objects.at(2).name==(conflict?"b.txt":dst.name));
+    assert(!std::filesystem::exists(p._backend->downloaded_path));
+    p._backend->fail_upload=false;
+    assert(host().ok && p._backend->uploaded_name=="b.txt");
+    assert(!std::filesystem::exists(p._backend->downloaded_path));
+    p._backend->objects[2]=dst;
+    p._backend->uploads=0;
+ }
+ ctx.move=false;
  auto intruder=dst;intruder.handle=3;intruder.name="SAME.TXT";
  p._backend->objects[3]=intruder;
  auto replace=[&](uint32_t approved,std::vector<proto::ObjectEntry> children){
@@ -112,6 +221,23 @@ int main(int argc,char** argv){
  fail_stat=true;
  status=p.UploadRecursive(argv[1],"folder",1,0,cs.Token(),&cs,&tr);
  assert(!status.ok && status.code==proto::ErrorCode::Io);fail_stat=false;
+ const auto late=std::string(argv[1])+"/late";
+ p._backend->after_upload=[&]{std::ofstream(late)<<"new";};
+ assert(p.MoveFolder(argv[1],tr)==EBUSY);
+ assert(!access(late.c_str(),F_OK) && !access((std::string(argv[1])+"/file").c_str(),F_OK));
+ p._backend->after_upload={};
+ assert(p.MoveFolder(argv[1],tr)==0 && access(argv[1],F_OK)!=0);
+ for(bool exception:{false,true}){
+    auto failed=ReplaceMtpObject(*p._backend,&dst,"backup-name",[&]()->proto::Status{
+        p._backend->fail_rename=true;
+        if(exception)throw std::runtime_error("upload exception");
+        return proto::Status::Failure(proto::ErrorCode::Io,"upload error");
+    });
+    assert(!failed.ok && failed.message.find(exception?"upload exception":"upload error")!=std::string::npos);
+    assert(failed.message.find("rename failed")!=std::string::npos && failed.message.find("backup-name")!=std::string::npos);
+    assert(p._backend->objects.at(2).name=="backup-name");
+    p._backend->fail_rename=false;p._backend->objects.at(2)=dst;
+ }
  // Backup failure must not execute a replacement or delete the old object.
  p._backend->fail_rename=true;bool executed=false;
  auto st=ReplaceMtpObject(*p._backend,&dst,"backup",[&](){executed=true;return proto::OkStatus();});
@@ -133,7 +259,7 @@ with tempfile.TemporaryDirectory(prefix='mtp-regression-') as tmp:
     fixture=Path(tmp)
     (fixture/'file').write_bytes(b'data')
     (fixture/'link').symlink_to('file')
-    main=main.replace('argv[1]', 'argv[2]')
+    main=main.replace('argv[1]', 'argv[2]').replace('tempdir=argv[2]', 'tempdir=argv[1]')
     unit=section('plugins/mtp/src/MTPPlugin.cpp','WorkUnit MTPPlugin::MakeDeviceCopyMoveUnit(', 'proto::Status MTPPlugin::RunHostFallbackBatch(')
-    upload=section('plugins/mtp/src/MTPPlugin.cpp','proto::Status MTPPlugin::UploadRecursive(', 'proto::Status MTPPlugin::ManualCopyViaHostInline(')
-    check('MTP unsupported fallback, incomplete upload and overwrite rollback', prefix+unit+upload+main, [str(fixture)])
+    upload=section('plugins/mtp/src/MTPPlugin.cpp','proto::Status MTPPlugin::DownloadRecursive(', 'WorkUnit MTPPlugin::MakeDeviceCopyMoveUnit(')
+    check('MTP self-move, fallback, upload cleanup and overwrite rollback', prefix+prepare+unit+upload+move_folder+main, [str(fixture)])

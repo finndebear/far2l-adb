@@ -31,8 +31,9 @@ struct Progress *Progress=&progress;
 enum{COPY_SUCCESS=1,COPY_CANCEL=2,COPY_FAILURE=3};
 struct Data {unsigned nFileSize=4;};
 void ProgressUpdate(CopyState&,bool,const Data&,const Name&){}
-int copy(const char *SrcName,const Name &strDestName,bool Append,bool Resume){
-struct {bool USECOW=true, COPYACCESSMODE=false, COPYXATTR=false;} Flags;Data SrcData;
+int copy(const char *SrcName,const Name &strDestName,bool Append,bool Resume,bool move=false){
+struct {bool USECOW=true, COPYACCESSMODE=false, COPYXATTR=false, MOVE=false;} Flags;Data SrcData;
+Flags.MOVE=move;
 const Name &writePath = strDestName;
 struct {bool PublishFile(const std::string&, bool, bool){return true;}} destination;
 CopyState ProgressState;
@@ -45,6 +46,7 @@ f=fopen("dst","w");assert(f);fputs("old",f);fclose(f);
 assert(copy("src",Name("dst"),false,false)==42);
 int before=calls;assert(copy("src",Name("dst"),true,false)==42 && calls==before);
 assert(copy("src",Name("dst"),false,true)==42 && calls==before);
+assert(copy("src",Name("dst"),false,false,true)==42 && calls==before);
 int result=copy("src",Name("new"),false,false);assert(result==1 || result==42);
 inject=EPERM;assert(copy("src",Name("blocked"),false,false)==-EPERM);
 f=fopen("dst","r");assert(f);char text[4]={};assert(fread(text,1,3,f)==3);assert(std::string(text)=="old");fclose(f);

@@ -29,19 +29,19 @@ bool IsLocalFileName(std::string_view name)
 		&& name.find('/') == name.npos && name.find('\0') == name.npos;
 }
 
-StagedFile::StagedFile(const std::string &destination, bool replace)
-	: _destination(destination)
+bool ApprovedDestination::Matches(const std::string &path) const
 {
-	if (replace) {
-		struct stat previous{};
-		if (lstat(destination.c_str(), &previous) == 0) {
-			_replace = true;
-			_previous_device = previous.st_dev;
-			_previous_inode = previous.st_ino;
-		} else if (errno != ENOENT) {
-			return;
-		}
-	}
+	struct stat current{};
+	if (lstat(path.c_str(), &current) != 0) return !exists && errno == ENOENT;
+	if (exists && current.st_dev == device && current.st_ino == inode) return true;
+	errno = EEXIST;
+	return false;
+}
+
+StagedFile::StagedFile(const std::string &destination, ApprovedDestination approved)
+	: _destination(destination), _approved(approved)
+{
+	if (!_approved.Matches(destination)) return;
 	const auto slash = destination.find_last_of('/');
 	_directory = (slash == std::string::npos ? "" : destination.substr(0, slash + 1))
 		+ ".far2l-stage-XXXXXX";
@@ -77,7 +77,7 @@ bool StagedFile::Publish()
 		return false;
 	}
 	const char* destination = _destination.c_str();
-	if (!_replace) {
+	if (!_approved.exists) {
 		if (RenameWithFlags(_path.c_str(), destination, false) == 0) return true;
 		if (!UnsupportedRenameFlags()) return false;
 		struct stat staged{};
@@ -93,12 +93,7 @@ bool StagedFile::Publish()
 		return false;
 	}
 
-	struct stat previous{};
-	if (lstat(destination, &previous) != 0) return false;
-	if (previous.st_dev != _previous_device || previous.st_ino != _previous_inode) {
-		errno = EEXIST;
-		return false;
-	}
+	if (!_approved.Matches(_destination)) return false;
 	if (rename(_path.c_str(), destination) == 0) return true;
 	if (errno != ENOTEMPTY && errno != EEXIST && errno != EISDIR && errno != ENOTDIR) return false;
 
@@ -107,7 +102,7 @@ bool StagedFile::Publish()
 	if (!UnsupportedRenameFlags()) return false;
 	const std::string backup = _directory + "/previous";
 	if (rename(destination, backup.c_str()) != 0) return false;
-	_replace = false;
+	_approved = {};
 	if (Publish()) return true;
 	const int error = errno;
 	// Never overwrite a new destination during rollback. Leave our backup intact.
@@ -125,7 +120,18 @@ bool StagedFile::Publish()
 
 bool WriteFileAtomically(const std::string &path, std::string_view content, bool replace)
 {
-	StagedFile stage(path, replace);
+	ApprovedDestination approved;
+	if (replace) {
+		struct stat current{};
+		if (lstat(path.c_str(), &current) == 0) approved = ApprovedDestination(current);
+		else if (errno != ENOENT) return false;
+	}
+	return WriteFileAtomically(path, content, approved);
+}
+
+bool WriteFileAtomically(const std::string &path, std::string_view content, ApprovedDestination approved)
+{
+	StagedFile stage(path, approved);
 	if (stage.Path().empty()) return false;
 	const int fd = open(stage.Path().c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
 	if (fd < 0) return false;

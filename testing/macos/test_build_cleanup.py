@@ -64,6 +64,52 @@ class BuildCleanupTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(trace.exists())
 
+    def stub_build_tools(self):
+        bins = self.directory / 'bin'
+        bins.mkdir()
+        for name in ('brew', 'cmake', 'ninja'):
+            executable = bins / name
+            executable.write_text('#!/bin/sh\nexit 0\n')
+            executable.chmod(0o755)
+        return dict(os.environ, PATH=str(bins) + ':/usr/bin:/bin')
+
+    def test_normal_build_refuses_foreign_tree_and_symlink(self):
+        env = self.stub_build_tools()
+        (self.repo / '_debug').symlink_to(self.caller, target_is_directory=True)
+        for config, folder in [('debug', self.caller), ('release', self.repo / '_release')]:
+            note = folder / 'package/note'
+            note.parent.mkdir(parents=True)
+            note.write_text('keep')
+            result = subprocess.run(['/bin/bash', str(self.repo / 'build.sh'), config],
+                                    cwd=self.caller, env=env, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(note.read_text(), 'keep')
+
+    def test_normal_build_cleans_only_generated_app(self):
+        env = self.stub_build_tools()
+        tree = self.repo / '_debug'
+        self.mark_build(tree)
+        with (tree / 'CMakeCache.txt').open('a') as cache:
+            cache.write('CMAKE_GENERATOR:INTERNAL=Ninja\n')
+        command = ['/bin/bash', str(self.repo / 'build.sh'), 'debug']
+        package = tree / 'package'
+        package.symlink_to(self.caller, target_is_directory=True)
+        (self.caller / 'note').write_text('external')
+        result = subprocess.run(command, cwd=self.caller, env=env, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual((self.caller / 'note').read_text(), 'external')
+        package.unlink()
+        bundle = package / 'far2l.app'
+        (bundle / 'Contents/MacOS').mkdir(parents=True)
+        (package / 'note').write_text('keep')
+        result = subprocess.run(command, cwd=self.caller, env=env, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue(bundle.is_dir())
+        (bundle / 'Contents/MacOS/far2l').touch()
+        subprocess.run(command, cwd=self.caller, env=env, check=True, capture_output=True)
+        self.assertFalse(bundle.exists())
+        self.assertEqual((package / 'note').read_text(), 'keep')
+
     def test_release_clean_is_relative_to_script(self):
         for parent in [self.repo, self.caller]:
             (parent / '_release').mkdir()

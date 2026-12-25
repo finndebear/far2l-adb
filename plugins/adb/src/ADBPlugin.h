@@ -15,6 +15,7 @@
 
 // Local includes
 #include "ADBDevice.h"
+#include "ProgressBatch.h"
 
 // Global Info pointer declaration
 extern PluginStartupInfo g_Info;
@@ -70,7 +71,7 @@ private:
 	struct DirMeta {
 		uint64_t total_size = 0;
 		uint64_t file_count = 0;
-		std::unordered_map<std::string, uint64_t> file_sizes;
+		std::shared_ptr<SubitemSizes> file_sizes = std::make_shared<SubitemSizes>();
 	};
 
 	// One shell roundtrip for all `dirs`; missing/failed dirs yield empty meta (indistinguishable from real empty dir).
@@ -80,7 +81,7 @@ private:
 	struct UnitTotals {
 		uint64_t total_bytes = 0;
 		uint64_t total_files = 0;
-		std::unordered_map<std::string, std::vector<std::pair<std::string, uint64_t>>> idx;
+		SubitemLookup idx;
 	};
 	UnitTotals ComputeUnitTotals(const std::string& srcPath, bool isDir,
 	                             uint64_t hostKnownSize,
@@ -90,7 +91,7 @@ private:
 	int RunTransfer(PluginPanelItem *items, int itemsCount, bool is_upload, bool move,
 	                const std::string& localDir, const std::string& deviceDir,
 	                const std::map<std::string, DirMeta>& dirMetas,
-	                uint64_t totalBytes, uint64_t totalFiles, int OpMode);
+	                int OpMode);
 
 public:
 	ADBPlugin();

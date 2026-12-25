@@ -48,6 +48,7 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "panelmix.hpp"
 #include "mix.hpp"
 #include "ChunkedData.hpp"
+#include <StagedFile.h>
 
 /*
 	В стеке ФАРова панель не хранится - только плагиновые!
@@ -540,6 +541,33 @@ void FileList::PluginGetFiles(const wchar_t **DestPath, int Move)
 	AnotherPanel->Redraw();
 }
 
+// A batch success code can mean that only some items were accepted. For
+// moves the receiver must consume every staged item before we delete any
+// originals. A skipped item or a plugin supporting only copy leaves proof
+// of an incomplete move in the temporary directory.
+static int PutStagedPluginFiles(HANDLE receiver, PluginPanelItem *items, int count,
+		int move, const std::string &directory)
+{
+	std::vector<std::string> paths;
+	if (move) {
+		for (int i = 0; i < count; ++i) {
+			const auto name = items[i].FindData.lpwszFileName;
+			if (!name || !IsLocalFileName(Wide2MB(name))) return FALSE;
+			paths.emplace_back(directory + "/" + Wide2MB(name));
+			struct stat st{};
+			if (sdc_lstat(paths.back().c_str(), &st) != 0) return FALSE;
+		}
+	}
+	const int result = CtrlObject->Plugins.PutFiles(receiver, items, count, move, 0);
+	if (result == 1 || result == 2) {
+		for (const auto &path : paths) {
+			struct stat st{};
+			if (sdc_lstat(path.c_str(), &st) == 0 || errno != ENOENT) return FALSE;
+		}
+	}
+	return result;
+}
+
 void FileList::PluginToPluginFiles(int Move)
 {
 	_ALGO(CleverSysLog clv(L"FileList::PluginToPluginFiles()"));
@@ -555,24 +583,21 @@ void FileList::PluginToPluginFiles(int Move)
 		return;
 
 	SaveSelection();
-	apiCreateDirectory(strTempDir, nullptr);
-
 	PluginPanelItemVec ItemList;
 	CreatePluginItemList(ItemList);
-	if (ItemList.IsEmpty())
+	if (ItemList.IsEmpty() || !apiCreateDirectory(strTempDir, nullptr))
 		return;
 
 	const wchar_t *lpwszTempDir = strTempDir;
 	int PutCode = CtrlObject->Plugins.GetFiles(hPlugin, ItemList.Data(), ItemList.Count(), FALSE,
 			&lpwszTempDir, OPM_SILENT);
-	strTempDir = lpwszTempDir;
 
-	if (PutCode == 1 || PutCode == 2) {
+	if ((PutCode == 1 || PutCode == 2) && lpwszTempDir && (!Move || strTempDir == lpwszTempDir)) {
 		FARString strSaveDir;
 		apiGetCurrentDirectory(strSaveDir);
-		FarChDir(strTempDir);
-		PutCode = CtrlObject->Plugins.PutFiles(AnotherFilePanel->hPlugin, ItemList.Data(), ItemList.Count(),
-				FALSE, 0);
+		PutCode = FarChDir(lpwszTempDir)
+			? PutStagedPluginFiles(AnotherFilePanel->hPlugin, ItemList.Data(), ItemList.Count(), Move, strTempDir.GetMB())
+			: FALSE;
 
 		if (PutCode == 1 || PutCode == 2) {
 			if (!ReturnCurrentFile)

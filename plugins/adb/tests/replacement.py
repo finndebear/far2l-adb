@@ -33,7 +33,7 @@ struct ADBDevice {
 int MutationResultToErrno(int status,const std::string&){return status?EIO:0;}
 '''
 restore = section('plugins/adb/src/ADBDevice.cpp', 'int ADBDevice::SaveRemoteBackup(',
-                  'bool ADBDevice::FileExists(')
+                  'bool ADBDevice::QueryDestinations(')
 check('ADB replacement protects existing files and restores partial directories', prefix + restore + r'''
 void put(const std::string& path,const char* data){std::ofstream(path)<<data;}
 std::string get(const std::string& path){std::ifstream in(path);return {std::istreambuf_iterator<char>(in),{}};}

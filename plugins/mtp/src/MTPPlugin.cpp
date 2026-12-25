@@ -1,4 +1,5 @@
 #include "MTPPlugin.h"
+#include "DestinationIndex.h"
 #include "MTPDialogs.h"
 #include "MTPLog.h"
 #include "ProgressBatch.h"
@@ -9,6 +10,7 @@
 #include <WideMB.h>
 #include <utils.h>
 #include <StagedFile.h>
+#include <LocalMoveSource.h>
 #include <unordered_set>
 #include <set>
 
@@ -91,39 +93,6 @@ LocalStats LocalRecursiveStats(const std::string& path) {
 
 uint64_t LocalRecursiveSize(const std::string& path) {
     return LocalRecursiveStats(path).size;
-}
-
-bool RemoveLocalPathRecursively(const std::string& path) {
-    struct stat st = {};
-    if (lstat(path.c_str(), &st) != 0) {
-        return false;
-    }
-    if (S_ISDIR(st.st_mode)) {
-        DIR* dir = opendir(path.c_str());
-        if (!dir) {
-            return false;
-        }
-        bool ok = true;
-        while (true) {
-            dirent* ent = readdir(dir);
-            if (!ent) {
-                break;
-            }
-            if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) {
-                continue;
-            }
-            if (!RemoveLocalPathRecursively(path + "/" + ent->d_name)) {
-                ok = false;
-                break;
-            }
-        }
-        closedir(dir);
-        if (!ok) {
-            return false;
-        }
-        return rmdir(path.c_str()) == 0;
-    }
-    return unlink(path.c_str()) == 0;
 }
 
 FILETIME EpochToFileTime(uint64_t unix_epoch) {
@@ -989,12 +958,16 @@ int MTPPlugin::GetFiles(PluginPanelItem* panel_item, int items_number, int move,
         }
     }
 
-    // Single pre-scan: resolve, Stat once, walk recursive stats once — collision dialog + unit-build loop reuse this.
+    proto::CancellationSource cancelSrc;
+    auto cancel_tok = cancelSrc.Token();
+    // List each directory once and retain the plan for the download.
     enum DLCollisionAct : uint8_t { DL_PROCEED, DL_OVERWRITE, DL_SKIP, DL_RENAME };
     struct Pre {
         proto::ObjectEntry sv;
         RecursiveStats stats;
+        std::shared_ptr<DownloadPlan> plan;
         DLCollisionAct decision;
+        ApprovedDestination approved;
         std::string rename_to;  // populated when decision==DL_RENAME
     };
     int lastErr = 0;
@@ -1013,9 +986,12 @@ int MTPPlugin::GetFiles(PluginPanelItem* panel_item, int items_number, int move,
         }
         Pre pi;
         pi.sv = stat_r.value;
-        pi.stats = pi.sv.is_dir
-            ? ComputeRecursiveStats(pi.sv.storage_id, pi.sv.handle)
-            : RecursiveStats{pi.sv.size, 1};
+        pi.plan = std::make_shared<DownloadPlan>();
+        if (pi.sv.is_dir) {
+            auto status = pi.plan->Scan(*_backend, pi.sv.storage_id, pi.sv.handle, cancel_tok);
+            if (!status.ok) { SetErrorFromStatus(status); return FALSE; }
+            pi.stats = {pi.plan->bytes, pi.plan->files};
+        } else pi.stats = {pi.sv.size, 1};
         pi.decision = DL_PROCEED;
         pre.push_back(std::move(pi));
     }
@@ -1077,6 +1053,7 @@ int MTPPlugin::GetFiles(PluginPanelItem* panel_item, int items_number, int move,
                 }
             } else {
                 pi.decision = (d == OverwriteDialog::D_OVERWRITE) ? DL_OVERWRITE : DL_SKIP;
+                if (pi.decision == DL_OVERWRITE) pi.approved = ApprovedDestination(fs);
                 if (pi.decision == DL_OVERWRITE && !original_destinations.emplace(fs.st_dev, fs.st_ino).second) {
                     WINPORT(SetLastError)(EEXIST);
                     return FALSE;
@@ -1085,8 +1062,6 @@ int MTPPlugin::GetFiles(PluginPanelItem* panel_item, int items_number, int move,
         }
     }
 
-    proto::CancellationSource cancelSrc;
-    auto cancel_tok = cancelSrc.Token();
     auto p_lastErr = &lastErr;
 
     // WorkUnit per top-level item with accurate total_bytes/total_files — dialog totals stable from start (no growing-during-walk).
@@ -1103,7 +1078,6 @@ int MTPPlugin::GetFiles(PluginPanelItem* panel_item, int items_number, int move,
         u.is_directory = sv.is_dir;
         u.total_bytes = stats.size;
         u.total_files = std::max<uint64_t>(stats.count, 1);
-        const bool replace = pi.decision == DL_OVERWRITE;
         const std::string& effective_name = pi.rename_to.empty() ? sv.name : pi.rename_to;
         const std::string localPath = JoinPath(baseDest, effective_name);
         if (!destinations.insert(localPath).second) {
@@ -1111,14 +1085,14 @@ int MTPPlugin::GetFiles(PluginPanelItem* panel_item, int items_number, int move,
             return FALSE;
         }
         auto* cs = &cancelSrc;
-        u.execute = [this, sv, localPath, replace, move, cancel_tok, cs, p_lastErr]
+        u.execute = [this, sv, localPath, approved = pi.approved, plan = pi.plan, move, cancel_tok, cs, p_lastErr]
                     (ProgressTracker& tr) -> int {
             if (cancel_tok.IsCancelled()) return ECANCELED;
-            StagedFile stage(localPath, replace);
+            StagedFile stage(localPath, approved);
             if (stage.Path().empty()) return *p_lastErr = errno ? errno : EIO;
             proto::Status op;
             if (sv.is_dir) {
-                op = DownloadRecursive(sv.storage_id, sv.handle, stage.Path(), cancel_tok, &tr);
+                op = DownloadRecursive(sv.handle, stage.Path(), cancel_tok, &tr, *plan);
             } else {
                 op = _backend->Download(sv.handle, stage.Path(),
                     [&tr, cs, name = sv.name](uint64_t sent, uint64_t total) {
@@ -1134,6 +1108,7 @@ int MTPPlugin::GetFiles(PluginPanelItem* panel_item, int items_number, int move,
             if (cancel_tok.IsCancelled()) return ECANCELED;
             if (!stage.Publish()) return *p_lastErr = errno ? errno : EIO;
             if (move) {
+                if (!plan->Unchanged(*_backend, sv, cancel_tok)) return *p_lastErr = EBUSY;
                 auto del = _backend->Delete(sv.handle, true);
                 if (!del.ok) return *p_lastErr = MapErrorToErrno(del);
             }
@@ -1150,6 +1125,7 @@ int MTPPlugin::GetFiles(PluginPanelItem* panel_item, int items_number, int move,
                    [cs]() { cs->Cancel(); });
     if (br.aborted && br.success_count == 0) return -1;
     if (br.success_count == 0 && lastErr != 0) WINPORT(SetLastError)(lastErr);
+    if ((op_mode & OPM_SILENT) && br.success_count != items_number) return FALSE;
     return br.success_count > 0 ? TRUE : FALSE;
 }
 
@@ -1173,13 +1149,12 @@ int MTPPlugin::PutFiles(PluginPanelItem* panel_item, int items_number, int move,
 
     // We own collision UI (far2l skips WarnCopyDlg for plugin dst); delete-then-upload on OVERWRITE — libmtp would otherwise duplicate.
     enum CollisionAct : uint8_t { ACT_PROCEED, ACT_OVERWRITE, ACT_SKIP };
-    std::map<std::string, proto::ObjectEntry> existing_by_name;
-    {
-        auto kids = _backend->ListChildren(_current_storage_id, _current_parent);
-        if (kids.ok) {
-            for (const auto& k : kids.value) existing_by_name[k.name] = k;
-        }
+    auto listing = _backend->ListChildren(_current_storage_id, _current_parent);
+    if (!listing.ok) {
+        SetErrorFromStatus(proto::Status::Failure(listing.code, listing.message));
+        return FALSE;
     }
+    DestinationIndex existing_by_name(std::move(listing.value), _backend->StorageIsCaseInsensitive(_current_storage_id));
 
     // Single pre-scan: filter, lstat, recursive-walk dirs once — collision dialog + unit-build loop reuse these stats.
     struct Pre {
@@ -1212,12 +1187,18 @@ int MTPPlugin::PutFiles(PluginPanelItem* panel_item, int items_number, int move,
         pre.push_back(std::move(pi));
     }
 
+    for (const auto& item : pre) {
+        if (!existing_by_name.Reserve(item.fileName)) {
+            WINPORT(SetLastError)(EEXIST);
+            return FALSE;
+        }
+    }
+
     if (!(op_mode & OPM_SILENT)) {
         bool overwrite_all = false, skip_all = false, newer_all = false, rename_all = false;
         for (auto& pi : pre) {
             // Case-fold on FAT-class storages; strict on ext4.
-            const proto::ObjectEntry* existing = FindExistingByName(
-                existing_by_name, pi.fileName, _current_storage_id);
+            const proto::ObjectEntry* existing = existing_by_name.Find(pi.fileName);
             if (!existing) continue;
             std::string fullDevicePath = deviceDestDisplay;
             auto colon = fullDevicePath.find(':');
@@ -1239,7 +1220,8 @@ int MTPPlugin::PutFiles(PluginPanelItem* panel_item, int items_number, int move,
             if (d == OverwriteDialog::D_CANCEL) return -1;
             if (d == OverwriteDialog::D_RENAME) {
                 pi.decision = ACT_PROCEED;
-                pi.upload_as = FindFreeName(existing_by_name, pi.fileName, _current_storage_id);
+                pi.upload_as = existing_by_name.FindFreeName(pi.fileName);
+                if (pi.upload_as.empty()) { WINPORT(SetLastError)(EEXIST); return FALSE; }
             } else {
                 pi.decision = (d == OverwriteDialog::D_OVERWRITE) ? ACT_OVERWRITE : ACT_SKIP;
             }
@@ -1274,7 +1256,11 @@ int MTPPlugin::PutFiles(PluginPanelItem* panel_item, int items_number, int move,
                      cancel_tok, cs, ebn, p_lastErr]
                     (ProgressTracker& tr) -> int {
             const auto* existing = needOverwriteDelete
-                ? FindExistingByName(*ebn, fileName, storage_id) : nullptr;
+                ? ebn->Find(fileName) : nullptr;
+            LocalMoveSource source;
+            if (move) {
+                if (int error = source.Capture(localPath)) return *p_lastErr = error;
+            }
             auto up = ReplaceMtpObject(*_backend, existing, AsideName(fileName), [&]() {
                 if (isDir) {
                     return UploadRecursive(localPath, fileName, storage_id, parent,
@@ -1292,8 +1278,10 @@ int MTPPlugin::PutFiles(PluginPanelItem* panel_item, int items_number, int move,
                 if (up.code != proto::ErrorCode::Cancelled) *p_lastErr = MapErrorToErrno(up);
                 return up.code == proto::ErrorCode::Cancelled ? ECANCELED : MapErrorToErrno(up);
             }
-            if (needOverwriteDelete) ebn->erase(fileName);
-            if (move && !RemoveLocalPathRecursively(localPath)) return EIO;
+            if (needOverwriteDelete) ebn->Invalidate(fileName);
+            if (move) {
+                if (int error = source.RemoveTransferred()) return *p_lastErr = error;
+            }
             return 0;
         };
         units.push_back(std::move(u));
@@ -2014,39 +2002,6 @@ bool MTPPlugin::IsInDevicePathSyntax(const std::string& s) const {
     return false;
 }
 
-std::string MTPPlugin::FindFreeName(
-        const std::map<std::string, proto::ObjectEntry>& taken,
-        const std::string& base, uint32_t storage_id) const {
-    // Split off ".ext" so "a.txt" → "a(2).txt", not "a.txt(2)".
-    std::string stem = base, ext;
-    auto dot = base.rfind('.');
-    if (dot != std::string::npos && dot != 0) {
-        stem = base.substr(0, dot);
-        ext = base.substr(dot);
-    }
-    for (int n = 2; n < 1000; ++n) {
-        std::string candidate = stem + "(" + std::to_string(n) + ")" + ext;
-        if (!FindExistingByName(taken, candidate, storage_id)) return candidate;
-    }
-    return base + "_renamed";  // pathological fallback
-}
-
-const proto::ObjectEntry* MTPPlugin::FindExistingByName(
-        const std::map<std::string, proto::ObjectEntry>& m,
-        const std::string& name, uint32_t storage_id) const {
-    auto it = m.find(name);  // strict (works on both fs types)
-    if (it != m.end()) return &it->second;
-    if (!_backend) return nullptr;
-    // Case-fold scan only on FAT-class storages.
-    if (!_backend->StorageIsCaseInsensitive(storage_id)) return nullptr;
-    for (const auto& kv : m) {
-        if (_backend->NamesEqual(storage_id, kv.first, name)) {
-            return &kv.second;
-        }
-    }
-    return nullptr;
-}
-
 uint64_t MTPPlugin::ComputeRecursiveSize(uint32_t storage_id, uint32_t handle, int depth) {
     return ComputeRecursiveStats(storage_id, handle, depth).size;
 }
@@ -2080,13 +2035,12 @@ int MTPPlugin::InDeviceCopyMoveTo(PluginPanelItem* panel_item, int items_number,
         items_number, move ? 1 : 0, dst_storage, dst_parent);
 
     // Pre-list destination folder for collision detection.
-    std::map<std::string, proto::ObjectEntry> dst_existing;
-    {
-        auto kids = _backend->ListChildren(dst_storage, dst_parent);
-        if (kids.ok) {
-            for (const auto& k : kids.value) dst_existing[k.name] = k;
-        }
+    auto listing = _backend->ListChildren(dst_storage, dst_parent);
+    if (!listing.ok) {
+        SetErrorFromStatus(proto::Status::Failure(listing.code, listing.message));
+        return FALSE;
     }
+    DestinationIndex dst_existing(std::move(listing.value), _backend->StorageIsCaseInsensitive(dst_storage));
 
     std::vector<DeviceCopyItem> work;
     work.reserve(items_number);
@@ -2106,28 +2060,35 @@ int MTPPlugin::InDeviceCopyMoveTo(PluginPanelItem* panel_item, int items_number,
             ? ComputeRecursiveStats(stat.value.storage_id, stat.value.handle)
             : RecursiveStats{stat.value.size, 1};
         // Case-aware on FAT; strict on ext4.
-        const proto::ObjectEntry* existing = FindExistingByName(
-            dst_existing, stat.value.name, dst_storage);
-        if (existing && existing->handle != h) {
+        if (!dst_existing.Reserve(it.stat.name)) {
+            WINPORT(SetLastError)(EEXIST);
+            return FALSE;
+        }
+        work.push_back(std::move(it));
+    }
+    for (auto& it : work) {
+        const auto& target = it.stat.name;
+        const auto* existing = dst_existing.Find(target);
+        if (existing && existing->handle != it.handle) {
             uint64_t dst_show = existing->is_dir
                 ? ComputeRecursiveSize(existing->storage_id, existing->handle)
                 : existing->size;
-            auto view_new = stat.value.is_dir ? OverwriteDialog::ViewFn{}
-                : ViewDeviceFileCallback(stat.value.handle, stat.value.name);
+            auto view_new = it.stat.is_dir ? OverwriteDialog::ViewFn{}
+                : ViewDeviceFileCallback(it.stat.handle, it.stat.name);
             auto view_existing = existing->is_dir ? OverwriteDialog::ViewFn{}
                 : ViewDeviceFileCallback(existing->handle, existing->name);
-            auto d = OverwriteDialog::AskSticky(StrMB2Wide(stat.value.name),
-                it.rstats.size, static_cast<int64_t>(stat.value.mtime_epoch),
+            auto d = OverwriteDialog::AskSticky(StrMB2Wide(target),
+                it.rstats.size, static_cast<int64_t>(it.stat.mtime_epoch),
                 dst_show, static_cast<int64_t>(existing->mtime_epoch),
                 overwrite_all, skip_all, newer_all, rename_all,
                 std::move(view_new), std::move(view_existing));
             if (d == OverwriteDialog::D_CANCEL) return -1;
             if (d == OverwriteDialog::D_OVERWRITE) it.overwrite = *existing;
-            else if (d == OverwriteDialog::D_RENAME)
-                it.target_name = FindFreeName(dst_existing, stat.value.name, dst_storage);
-            else it.skip = true;
+            else if (d == OverwriteDialog::D_RENAME) {
+                it.target_name = dst_existing.FindFreeName(target);
+                if (it.target_name.empty()) { WINPORT(SetLastError)(EEXIST); return FALSE; }
+            } else it.skip = true;
         }
-        work.push_back(std::move(it));
     }
 
     // First pass: device-side primitive with aside-rename overwrite — items returning Unsupported queue for host fallback.
@@ -2358,13 +2319,12 @@ bool MTPPlugin::ShiftF5CopyInPlace() {
                                      && dst_parent  == _current_parent);
 
     // Pre-list the destination folder for collision detection.
-    std::map<std::string, proto::ObjectEntry> dst_existing;
-    {
-        auto kids = _backend->ListChildren(dst_storage, dst_parent);
-        if (kids.ok) {
-            for (const auto& k : kids.value) dst_existing[k.name] = k;
-        }
+    auto listing = _backend->ListChildren(dst_storage, dst_parent);
+    if (!listing.ok) {
+        SetErrorFromStatus(proto::Status::Failure(listing.code, listing.message));
+        return true;
     }
+    DestinationIndex dst_existing(std::move(listing.value), _backend->StorageIsCaseInsensitive(dst_storage));
 
     struct Item {
         uint32_t handle;
@@ -2397,28 +2357,35 @@ bool MTPPlugin::ShiftF5CopyInPlace() {
             it.rstats = stat.value.is_dir
                 ? ComputeRecursiveStats(stat.value.storage_id, stat.value.handle)
                 : RecursiveStats{stat.value.size, 1};
-            const proto::ObjectEntry* existing = FindExistingByName(
-                dst_existing, new_name, dst_storage);
+            if (!dst_existing.Reserve(it.new_name)) {
+                WINPORT(SetLastError)(EEXIST);
+                return true;
+            }
+            work.push_back(std::move(it));
+        }
+        for (auto& it : work) {
+            const auto& target = it.new_name;
+            const auto* existing = dst_existing.Find(target);
             if (existing) {
                 uint64_t dst_show = existing->is_dir
                     ? ComputeRecursiveSize(existing->storage_id, existing->handle)
                     : existing->size;
-                auto view_new = stat.value.is_dir ? OverwriteDialog::ViewFn{}
-                    : ViewDeviceFileCallback(stat.value.handle, stat.value.name);
+                auto view_new = it.stat.is_dir ? OverwriteDialog::ViewFn{}
+                    : ViewDeviceFileCallback(it.stat.handle, it.stat.name);
                 auto view_existing = existing->is_dir ? OverwriteDialog::ViewFn{}
                     : ViewDeviceFileCallback(existing->handle, existing->name);
-                auto d = OverwriteDialog::AskSticky(StrMB2Wide(new_name),
-                    it.rstats.size, static_cast<int64_t>(stat.value.mtime_epoch),
+                auto d = OverwriteDialog::AskSticky(StrMB2Wide(target),
+                    it.rstats.size, static_cast<int64_t>(it.stat.mtime_epoch),
                     dst_show, static_cast<int64_t>(existing->mtime_epoch),
                     overwrite_all, skip_all, newer_all, rename_all,
                     std::move(view_new), std::move(view_existing));
                 if (d == OverwriteDialog::D_CANCEL) return true;
                 if (d == OverwriteDialog::D_OVERWRITE) it.overwrite = *existing;
-                else if (d == OverwriteDialog::D_RENAME)
-                    it.new_name = FindFreeName(dst_existing, new_name, dst_storage);
-                else it.skip = true;
+                else if (d == OverwriteDialog::D_RENAME) {
+                    it.new_name = dst_existing.FindFreeName(target);
+                    if (it.new_name.empty()) { WINPORT(SetLastError)(EEXIST); return true; }
+                } else it.skip = true;
             }
-            work.push_back(std::move(it));
         }
     }
 
@@ -2582,9 +2549,8 @@ bool MTPPlugin::RenameSelectedItem() {
             return false;
         }
         uint32_t approved_handle = 0;
-        std::map<std::string, proto::ObjectEntry> existing;
-        for (const auto& k : dst_kids.value) existing[k.name] = k;
-        const auto* target = FindExistingByName(existing, new_name, dst_storage);
+        DestinationIndex existing(std::move(dst_kids.value), _backend->StorageIsCaseInsensitive(dst_storage));
+        const auto* target = existing.Find(new_name);
         if (target && target->handle != handle) {
             bool overwrite_all = false, skip_all = false, newer_all = false, rename_all = false;
             auto choice = OverwriteDialog::AskSticky(StrMB2Wide(new_name),
@@ -2592,15 +2558,16 @@ bool MTPPlugin::RenameSelectedItem() {
                 src_stat.value.mtime_epoch,
                 target->is_dir ? ComputeRecursiveSize(dst_storage, target->handle) : target->size,
                 target->mtime_epoch, overwrite_all, skip_all, newer_all, rename_all);
-            if (choice == OverwriteDialog::D_RENAME)
-                new_name = FindFreeName(existing, new_name, dst_storage);
-            else if (choice == OverwriteDialog::D_OVERWRITE)
+            if (choice == OverwriteDialog::D_RENAME) {
+                new_name = existing.FindFreeName(new_name);
+                if (new_name.empty()) { WINPORT(SetLastError)(EEXIST); return false; }
+            } else if (choice == OverwriteDialog::D_OVERWRITE)
                 approved_handle = target->handle;
             else
                 return true;
         }
 
-        auto mv = ReplaceApprovedMtpObject(*_backend, dst_kids.value, dst_storage,
+        auto mv = ReplaceApprovedMtpObject(*_backend, existing.Entries(), dst_storage,
                                            new_name, approved_handle, AsideName(new_name), [&]() {
             return MoveMtpObjectAs(*_backend, src_stat.value, dst_storage, dst_parent, new_name);
         });
@@ -2757,6 +2724,7 @@ bool MTPPlugin::CrossPanelCopyMoveSameDevice(bool move) {
     // Confirmation+path-edit prompt; same UX as Shift+F5/F6 — prefill=passive panel's storage-relative path; resolver runs vs dst.
     uint32_t dst_storage = dst->_current_storage_id;
     uint32_t dst_parent  = dst->_current_parent;
+    std::string requested_name;
     std::string user_path;
     {
         const wchar_t* title = move ? Lng(MPromptMoveTitle) : Lng(MPromptCopyTitle);
@@ -2795,74 +2763,17 @@ bool MTPPlugin::CrossPanelCopyMoveSameDevice(bool move) {
             && (user_path.back() == '/' || user_path.back() == '\\');
         if (handles.size() == 1 && !resolved.basename.empty()
                 && resolved.basename != firstName && !trailing_sep) {
-            const bool same_parent = (dst_storage == _current_storage_id
-                                      && dst_parent == _current_parent);
-            // Collision short-circuit: if new name already exists in dst, fall through to the batch path which has full overwrite UI.
-            auto kids = dst->_backend->ListChildren(dst_storage, dst_parent);
-            bool collision = false;
-            if (kids.ok) {
-                for (const auto& k : kids.value) {
-                    if (dst->_backend->NamesEqual(dst_storage, k.name, resolved.basename)) {
-                        collision = true;
-                        break;
-                    }
-                }
-            }
-            if (!collision) {
-                if (move) {
-                    if (!same_parent) {
-                        auto mv = _backend->MoveObject(handles[0], dst_storage, dst_parent);
-                        if (!mv.ok) {
-                            // Unsupported → fall through to batch (host fallback).
-                            if (mv.code != proto::ErrorCode::Unsupported) {
-                                SetErrorFromStatus(mv);
-                                MTPDialogs::MessageWrapped(FMSG_WARNING | FMSG_MB_OK,
-                                    Lng(MMoveFailed), StrMB2Wide(CleanErrorMessage(mv.message)));
-                                return true;
-                            }
-                            // Fall through.
-                            goto skip_rename_intent;
-                        }
-                    }
-                    auto rn = _backend->Rename(handles[0], resolved.basename);
-                    if (!rn.ok && same_parent) {
-                        SetErrorFromStatus(rn);
-                        MTPDialogs::MessageWrapped(FMSG_WARNING | FMSG_MB_OK,
-                            Lng(MRenameFailed), StrMB2Wide(CleanErrorMessage(rn.message)));
-                        return true;
-                    }
-                    if (!rn.ok) DBG("rename after move failed: %s\n", rn.message.c_str());
-                } else {
-                    auto cp = _backend->CopyObject(handles[0], dst_storage, dst_parent);
-                    if (!cp.ok) {
-                        if (cp.code != proto::ErrorCode::Unsupported) {
-                            SetErrorFromStatus(proto::Status::Failure(cp.code, cp.message));
-                            MTPDialogs::MessageWrapped(FMSG_WARNING | FMSG_MB_OK,
-                                Lng(MCopyFailed), StrMB2Wide(CleanErrorMessage(cp.message)));
-                            return true;
-                        }
-                        goto skip_rename_intent;
-                    }
-                    auto rn = _backend->Rename(cp.value, resolved.basename);
-                    if (!rn.ok) DBG("rename after copy failed: %s\n", rn.message.c_str());
-                }
-                g_Info.Control(PANEL_ACTIVE, FCTL_CLEARSELECTION, 0, 0);
-                g_Info.Control(PANEL_ACTIVE, FCTL_UPDATEPANEL, 0, 0);
-                g_Info.Control(PANEL_ACTIVE, FCTL_REDRAWPANEL, 0, 0);
-                return true;
-            }
+            requested_name = resolved.basename;
         }
-    skip_rename_intent: ;
     }
 
     // We own collision UI: far2l's Copy/Move never sees this path.
-    std::map<std::string, proto::ObjectEntry> dst_existing;
-    {
-        auto kids = dst->_backend->ListChildren(dst_storage, dst_parent);
-        if (kids.ok) {
-            for (const auto& k : kids.value) dst_existing[k.name] = k;
-        }
+    auto listing = dst->_backend->ListChildren(dst_storage, dst_parent);
+    if (!listing.ok) {
+        SetErrorFromStatus(proto::Status::Failure(listing.code, listing.message));
+        return true;
     }
+    DestinationIndex dst_existing(std::move(listing.value), dst->_backend->StorageIsCaseInsensitive(dst_storage));
 
     std::vector<DeviceCopyItem> work;
     work.reserve(handles.size());
@@ -2877,28 +2788,37 @@ bool MTPPlugin::CrossPanelCopyMoveSameDevice(bool move) {
             it.rstats = stat.value.is_dir
                 ? ComputeRecursiveStats(stat.value.storage_id, stat.value.handle)
                 : RecursiveStats{stat.value.size, 1};
-            const proto::ObjectEntry* existing = FindExistingByName(
-                dst_existing, stat.value.name, dst_storage);
+            if (!requested_name.empty()) it.target_name = requested_name;
+            if (!dst_existing.Reserve(it.target_name.empty() ? it.stat.name : it.target_name)) {
+                WINPORT(SetLastError)(EEXIST);
+                return true;
+            }
+            work.push_back(std::move(it));
+        }
+        for (auto& it : work) {
+            const auto& target = it.target_name.empty() ? it.stat.name : it.target_name;
+            const auto* existing = dst_existing.Find(target);
+            if (move && existing && existing->handle == it.handle) { it.skip = true; continue; }
             if (existing) {
                 uint64_t dst_show = existing->is_dir
                     ? dst->ComputeRecursiveSize(existing->storage_id, existing->handle)
                     : existing->size;
-                auto view_new = stat.value.is_dir ? OverwriteDialog::ViewFn{}
-                    : ViewDeviceFileCallback(stat.value.handle, stat.value.name);
+                auto view_new = it.stat.is_dir ? OverwriteDialog::ViewFn{}
+                    : ViewDeviceFileCallback(it.stat.handle, it.stat.name);
                 auto view_existing = existing->is_dir ? OverwriteDialog::ViewFn{}
                     : dst->ViewDeviceFileCallback(existing->handle, existing->name);
-                auto d = OverwriteDialog::AskSticky(StrMB2Wide(stat.value.name),
-                    it.rstats.size, static_cast<int64_t>(stat.value.mtime_epoch),
+                auto d = OverwriteDialog::AskSticky(StrMB2Wide(target),
+                    it.rstats.size, static_cast<int64_t>(it.stat.mtime_epoch),
                     dst_show, static_cast<int64_t>(existing->mtime_epoch),
                     overwrite_all, skip_all, newer_all, rename_all,
                     std::move(view_new), std::move(view_existing));
                 if (d == OverwriteDialog::D_CANCEL) return true;
                 if (d == OverwriteDialog::D_OVERWRITE) it.overwrite = *existing;
-                else if (d == OverwriteDialog::D_RENAME)
-                    it.target_name = dst->FindFreeName(dst_existing, stat.value.name, dst_storage);
-                else it.skip = true;
+                else if (d == OverwriteDialog::D_RENAME) {
+                    it.target_name = dst_existing.FindFreeName(target);
+                    if (it.target_name.empty()) { WINPORT(SetLastError)(EEXIST); return true; }
+                } else it.skip = true;
             }
-            work.push_back(std::move(it));
         }
     }
 
@@ -3080,23 +3000,18 @@ bool MTPPlugin::EnterByToken(const std::string& token) {
     return false;
 }
 
-proto::Status MTPPlugin::DownloadRecursive(uint32_t storage_id,
-                                           uint32_t handle,
+proto::Status MTPPlugin::DownloadRecursive(uint32_t handle,
                                            const std::string& local_root,
                                            proto::CancellationToken token,
-                                           ProgressTracker* tr, unsigned depth) {
+                                           ProgressTracker* tr, const DownloadPlan& plan) {
     if (token.IsCancelled()) return proto::Status::Failure(proto::ErrorCode::Cancelled, "Cancelled by user");
-    if (depth > 128) return proto::Status::Failure(proto::ErrorCode::InvalidArgument, "Directory tree is too deep");
+
     if (mkdir(local_root.c_str(), 0755) != 0) {
         return proto::Status::Failure(proto::ErrorCode::Io, "mkdir failed");
     }
 
-    auto children = _backend->ListChildren(storage_id, handle);
-    if (!children.ok) {
-        return proto::Status::Failure(children.code, children.message, children.retryable);
-    }
-
-    for (const auto& child : children.value) {
+    const auto& children = plan.directories.at(handle);
+    for (const auto& child : children) {
         if (token.IsCancelled()) {
             return proto::Status::Failure(proto::ErrorCode::Cancelled, "Cancelled by user");
         }
@@ -3106,7 +3021,7 @@ proto::Status MTPPlugin::DownloadRecursive(uint32_t storage_id,
         }
         const std::string target = JoinPath(local_root, child.name);
         if (child.is_dir) {
-            auto st = DownloadRecursive(child.storage_id, child.handle, target, token, tr, depth + 1);
+            auto st = DownloadRecursive(child.handle, target, token, tr, plan);
             if (!st.ok) return st;
         } else {
             auto st = _backend->Download(child.handle, target,
@@ -3198,7 +3113,7 @@ proto::Status MTPPlugin::ManualCopyViaHostInline(uint32_t src_handle,
                                                   uint32_t dst_storage_id,
                                                   uint32_t dst_parent,
                                                   const std::string& new_name, uint32_t approved_handle,
-                                                  ProgressTracker& tr,
+                                                  ProgressTracker& tr, DownloadPlan& plan,
                                                   proto::CancellationToken token,
                                                   proto::CancellationSource* cancel_src) {
     if (token.IsCancelled()) {
@@ -3212,9 +3127,13 @@ proto::Status MTPPlugin::ManualCopyViaHostInline(uint32_t src_handle,
         return proto::Status::Failure(proto::ErrorCode::Io, std::strerror(errno));
     }
     const std::string staging = JoinPath(stage.Directory(), src_stat.name);
+    if (src_stat.is_dir) {
+        auto scanned = plan.Scan(*_backend, src_stat.storage_id, src_handle, token);
+        if (!scanned.ok) return scanned;
+    }
     tr.SetDisplayOnly(true);
     auto status = src_stat.is_dir
-        ? DownloadRecursive(src_stat.storage_id, src_handle, staging, token, &tr)
+        ? DownloadRecursive(src_handle, staging, token, &tr, plan)
         : _backend->Download(src_handle, staging,
             [&tr, cancel_src, name = src_stat.name](uint64_t sent, uint64_t total) {
                 if (tr.Aborted() && cancel_src) cancel_src->Cancel();
@@ -3244,67 +3163,27 @@ proto::Status MTPPlugin::ManualCopyViaHostInline(uint32_t src_handle,
         }
     }
 
-    DBG("ManualCopyViaHost(inline): done ok=%d code=%d msg=%s\n",
+    DBG("ManualCopyViaHostInline: done ok=%d code=%d msg=%s\n",
         status.ok ? 1 : 0,
         static_cast<int>(status.code),
         status.message.c_str());
     return status;
 }
 
-proto::Status MTPPlugin::ManualCopyViaHost(uint32_t src_handle,
-                                            const proto::ObjectEntry& src_stat,
-                                            uint32_t dst_storage_id,
-                                            uint32_t dst_parent,
-                                            const std::string& new_name) {
-    proto::CancellationSource cancelSrc;
-    auto cancel_tok = cancelSrc.Token();
-    proto::Status final_status = proto::OkStatus();
-
-    const RecursiveStats stats = src_stat.is_dir
-        ? ComputeRecursiveStats(src_stat.storage_id, src_handle)
-        : RecursiveStats{src_stat.size, 1};
-
-    std::vector<WorkUnit> units;
-    WorkUnit u;
-    u.display_name = StrMB2Wide(new_name);
-    u.is_directory = src_stat.is_dir;
-    u.total_bytes = stats.size;
-    u.total_files = std::max<uint64_t>(stats.count, 1);
-    auto* cs = &cancelSrc;
-    auto* fs = &final_status;
-    u.execute = [this, src_handle, src_stat, dst_storage_id, dst_parent, new_name,
-                 cancel_tok, cs, fs](ProgressTracker& tr) -> int {
-        auto step = ManualCopyViaHostInline(src_handle, src_stat,
-                                            dst_storage_id, dst_parent, new_name, 0,
-                                            tr, cancel_tok, cs);
-        if (!step.ok) {
-            *fs = step;
-            return MapErrorToErrno(step);
-        }
-        return 0;
-    };
-    units.push_back(std::move(u));
-
-    auto br = RunBatch(/*is_move=*/false, /*is_upload=*/false,
-                       L"", L"", std::move(units),
-                       [cs]() { cs->Cancel(); });
-    if (br.aborted && final_status.ok) {
-        final_status = proto::Status::Failure(proto::ErrorCode::Cancelled,
-            "Cancelled by user");
-    }
-    return final_status;
-}
-
 WorkUnit MTPPlugin::MakeDeviceCopyMoveUnit(const DeviceCopyItem& it,
                                            const RecursiveStats& stats,
                                            const DeviceCopyCtx& ctx) {
     WorkUnit u;
-    u.display_name = StrMB2Wide(it.stat.name);
+    u.display_name = StrMB2Wide(it.target_name.empty() ? it.stat.name : it.target_name);
     u.is_directory = it.stat.is_dir;
     u.total_bytes = stats.size;
     u.total_files = std::max<uint64_t>(stats.count, 1);
     u.execute = [this, it, stats, ctx](ProgressTracker& tr) -> int {
-        if (it.skip) { tr.MarkSkipped(); return 0; }
+        // Never set aside the source itself. Backup cleanup deletes by handle.
+        if (it.skip || (it.overwrite && it.overwrite->handle == it.handle)) {
+            tr.MarkSkipped();
+            return 0;
+        }
         // dst_name = target_name (Rename intent) or stat.name (default).
         const std::string dst_name = it.target_name.empty() ? it.stat.name : it.target_name;
         const bool renaming = !it.target_name.empty() && it.target_name != it.stat.name;
@@ -3368,14 +3247,19 @@ proto::Status MTPPlugin::RunHostFallbackBatch(const std::vector<HostFallbackItem
         auto* cs = &cancelSrc;
         auto* fs = &final_status;
         u.execute = [this, it, move, cancel_tok, cs, fs](ProgressTracker& tr) -> int {
+            DownloadPlan plan;
             auto step = ManualCopyViaHostInline(it.src_handle, it.src_stat,
                                                 it.dst_storage_id, it.dst_parent,
-                                                it.dst_name, it.approved_handle, tr, cancel_tok, cs);
+                                                it.dst_name, it.approved_handle, tr, plan, cancel_tok, cs);
             if (!step.ok) {
                 *fs = step;
                 return MapErrorToErrno(step);
             }
             if (move) {
+                if (!plan.Unchanged(*_backend, it.src_stat, cancel_tok)) {
+                    *fs = proto::Status::Failure(proto::ErrorCode::Busy, "Source changed during transfer");
+                    return EBUSY;
+                }
                 auto del = _backend->Delete(it.src_handle, /*recursive=*/true);
                 if (!del.ok) {
                     *fs = del;

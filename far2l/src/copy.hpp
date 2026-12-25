@@ -136,16 +136,18 @@ struct ShellCopyBuffer
 	DWORD Size;
 
 private:
-	char *const Buffer;
+	std::unique_ptr<char[]> Buffer;
 
 public:
-	char *const Ptr;
+	char *Ptr = nullptr;
+	bool EnsureAllocated();
 };
 
-struct VerifiedMoveResume
+struct VerifiedMove
 {
 	FARString Destination;
 	struct stat SourceEntry, Source, Target;
+	bool RefreshPublishedTarget();
 };
 
 class ShellFileTransfer
@@ -163,10 +165,11 @@ class ShellFileTransfer
 	uint64_t _ResumeOffset = 0;
 	DWORD _DstFlags    = 0;
 	DWORD _ModeToCreateWith = 0;
-	struct stat _MoveResumeSourceEntry{};
+	struct stat _MoveSourceEntry{};
+	std::optional<struct stat> _MoveSourceAtOpen;
 	std::optional<struct stat> _MoveResumeSource;
 	mode_t _ResumeTargetMode = 0;
-	std::optional<VerifiedMoveResume> _EmptyMoveResume;
+	std::optional<VerifiedMove> _EmptyMoveResume;
 	class ResumeDestinationMode;
 	std::unique_ptr<ResumeDestinationMode> _ResumePermissions;
 
@@ -197,13 +200,13 @@ public:
 			const std::function<int()> &TakeSource, const FAR_FIND_DATA_EX *resumeTarget);
 	~ShellFileTransfer();
 
-	std::optional<VerifiedMoveResume> Do(bool copyResumeAccessMode);
+	std::optional<VerifiedMove> Do(bool copyResumeAccessMode);
 };
 
 class ShellCopy
 {
 	COPY_FLAGS Flags;
-	std::optional<VerifiedMoveResume> ResumeBeforeDelete;
+	std::optional<VerifiedMove> MoveBeforeDelete;
 	ShellCopyProgressState ProgressState;
 	Panel *SrcPanel, *DestPanel;
 	int SrcPanelMode, DestPanelMode;

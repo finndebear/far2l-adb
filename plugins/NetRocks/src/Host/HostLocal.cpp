@@ -100,6 +100,7 @@ void HostLocal::GetInformation(FileInformation &file_info, const std::string &pa
 	struct stat s = {};
 	int r = follow_symlink ? API(stat)(path.c_str(), &s) : API(lstat)(path.c_str(), &s);
 	if (r == -1) {
+		if (errno == ENOENT) throw ProtocolMissingError("stat failed", ENOENT);
 		throw ProtocolError("stat failed", errno);
 	}
 	file_info.access_time = s.st_atim;

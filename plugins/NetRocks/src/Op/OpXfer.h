@@ -35,7 +35,7 @@ class OpXfer : protected OpBase, public IBackgroundTask
 	void FileDelete(const std::string &path);
 	void DirectoryCopy(const std::string &path_dst, const FileInformation &info);
 	bool SymlinkCopy(const std::string &path_src, const std::string &path_dst);
-	bool FileCopyLoop(const std::string &path_src, const std::string &path_dst, FileInformation &info);
+	bool FileCopyLoop(const std::string &path_src, const std::string &path_dst, FileInformation &info, bool resume);
 	void EnsureProgressConsistency();
 	void CopyAttributes(const std::string &path_dst, const FileInformation &info);
 

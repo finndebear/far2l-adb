@@ -38,6 +38,11 @@ struct ProtocolAuthFailedError : std::runtime_error
 	ProtocolAuthFailedError(const std::string &info = std::string());
 };
 
+struct ProtocolMissingError : ProtocolError
+{
+	using ProtocolError::ProtocolError;
+};
+
 
 struct ProtocolUnsupportedError : ProtocolError
 {

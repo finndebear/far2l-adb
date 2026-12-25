@@ -12,6 +12,7 @@
 
 // System includes
 #include <sys/stat.h>
+#include <StagedFile.h>
 
 // FAR Manager includes
 #include "farplug-wide.h"
@@ -43,7 +44,7 @@ private:
 
     // Helper to check if result indicates success
     int PullItem(const std::string& devicePath, const std::string& localPath, bool recursive,
-                 const AdbProgressFn& on_progress, const std::function<bool()>& abort_check, bool replace);
+                 const AdbProgressFn& on_progress, const std::function<bool()>& abort_check, ApprovedDestination approved);
 
     // Unified transfer helper (DRY)
     int TransferItem(const std::string& src, const std::string& dst, bool is_push, bool recursive,
@@ -70,12 +71,12 @@ public:
     // File transfer operations
     int PullFile(const std::string& devicePath, const std::string& localPath,
                       const AdbProgressFn& on_progress = {}, const std::function<bool()>& abort_check = {},
-                      bool replace = false);
+                      ApprovedDestination approved = {});
     int PushFile(const std::string &localPath, const std::string &devicePath);
     int PushFile(const std::string &localPath, const std::string &devicePath, const AdbProgressFn &on_progress, const std::function<bool()> &abort_check = {});
     int PullDirectory(const std::string& devicePath, const std::string& localPath,
                       const AdbProgressFn& on_progress = {}, const std::function<bool()>& abort_check = {},
-                      bool replace = false);
+                      ApprovedDestination approved = {});
     int PushDirectory(const std::string &localPath, const std::string &devicePath);
     int PushDirectory(const std::string &localPath, const std::string &devicePath, const AdbProgressFn &on_progress, const std::function<bool()> &abort_check = {});
 
@@ -101,6 +102,13 @@ public:
                    const std::function<bool()>& abort_check);
 
     // File existence check
+    struct Destination {
+        std::string version; // device, inode, size, mtime and ctime, empty for an absent path
+        uint64_t size = 0;
+        int64_t mtime = 0;
+    };
+    bool QueryDestinations(const std::vector<std::string>& paths, std::vector<Destination>& result);
+    int CheckDestination(const std::string& path, const Destination& expected);
     bool FileExists(const std::string &devicePath);
     int SaveRemoteBackup(const std::string& destination, const std::string& aside);
     int RestoreRemoteBackup(const std::string& aside, const std::string& destination,

@@ -30,54 +30,15 @@ static const char *DebugLogPath() {
     return path.c_str();
 }
 
+#include <PluginDebugLog.h>
+
 void DebugLog(const char *format, ...)
 {
-    static std::mutex mtx;
-    static FILE *logFile = nullptr;
-    static bool disabled = false;
-
-    std::lock_guard<std::mutex> lock(mtx);
-
-    if (disabled) return;
-
-    if (!logFile) {
-        logFile = fopen(DebugLogPath(), "a");
-        if (!logFile) {
-            // Couldn't open once — give up for this process to avoid spamming fopen errors.
-            disabled = true;
-            return;
-        }
-    }
-
-    time_t now = time(nullptr);
-    struct tm tm_buf;
-    // localtime_r: reentrant variant; static-buffer localtime() would race between threads.
-    struct tm *tm_info = localtime_r(&now, &tm_buf);
-    char timestamp[64];
-    if (tm_info) {
-        strftime(timestamp, sizeof(timestamp), "%H:%M:%S", tm_info);
-    } else {
-        strncpy(timestamp, "??:??:??", sizeof(timestamp));
-    }
-
-    if (fprintf(logFile, "[%s] ", timestamp) < 0) {
-        fclose(logFile);
-        logFile = nullptr;
-        disabled = true;
-        return;
-    }
-
+    static PluginDebugLog log;
     va_list args;
     va_start(args, format);
-    int n = vfprintf(logFile, format, args);
+    log.Write(DebugLogPath(), format, args);
     va_end(args);
-    if (n < 0) {
-        fclose(logFile);
-        logFile = nullptr;
-        disabled = true;
-        return;
-    }
-    fflush(logFile);
 }
 
 #endif // defined(DEBUG) || defined(_DEBUG)

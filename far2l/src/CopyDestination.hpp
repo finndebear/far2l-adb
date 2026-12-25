@@ -2,6 +2,8 @@
 
 #include <atomic>
 #include <cerrno>
+#include <fcntl.h>
+#include <limits.h>
 #include <string>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -9,7 +11,7 @@
 #include "sudo.h"
 #include "ScopeHelpers.h"
 #include "CopyMetadata.hpp"
-#include <fcntl.h>
+#include "NativeFileOperations.hpp"
 
 // Keep an existing file in place until a complete replacement is available.
 class CopyDestination
@@ -48,6 +50,11 @@ public:
 		}
 		if (in_place || (!S_ISREG(dst.st_mode) && !S_ISLNK(dst.st_mode))) return true;
 
+		return Stage(destination, dst);
+	}
+
+	bool Stage(const std::string &destination, const struct stat &dst)
+	{
 		_original = dst;
 		const auto slash = destination.find_last_of('/');
 		const auto parent = slash == std::string::npos ? "" : destination.substr(0, slash + 1);
@@ -102,5 +109,43 @@ public:
 			return false;
 		if (!PreserveCopyAttributes(original, file, !copy_mode, !copy_xattrs)) return false;
 		return Publish(destination);
+	}
+};
+
+// Save As and description files must keep the original until the new data
+// has been flushed and closed. Only the private staging path is disposable.
+class SaveDestination
+{
+	CopyDestination _stage;
+	std::string _path;
+	bool _new = false;
+
+public:
+	bool Prepare(const std::string &path, bool isNew)
+	{
+		_new = isNew;
+		_path = path;
+		struct stat original{};
+		if (!isNew) {
+			char resolved[PATH_MAX + 1];
+			if (!sdc_realpath(path.c_str(), resolved)) return false;
+			_path = resolved;
+			if (sdc_lstat(_path.c_str(), &original) != 0) return false;
+			if (!S_ISREG(original.st_mode)) {
+				errno = EINVAL;
+				return false;
+			}
+		}
+		return _stage.Stage(_path, original);
+	}
+
+	const std::string &WritePath() const { return _stage.StagingPath(); }
+	bool Publish() const
+	{
+		if (!_new) return _stage.PublishFile(_path, false, false);
+		if (RenameNoReplace(WritePath().c_str(), _path.c_str()) == 0) return true;
+		if (errno != ENOSYS && errno != ENOTSUP && errno != EINVAL && errno != EACCES && errno != EPERM)
+			return false;
+		return sdc_link(WritePath().c_str(), _path.c_str()) == 0;
 	}
 };

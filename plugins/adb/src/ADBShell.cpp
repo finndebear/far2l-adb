@@ -814,15 +814,26 @@ std::string ADBShell::runAdbProcess(const std::vector<std::string>& args, int ti
     }
     close(pipefd[0]);
 
-    if (timed_out) {
+    // EOF can precede process exit. Keep the same wall clock deadline.
+    int status = 0;
+    auto waitUntil = [&](std::chrono::steady_clock::time_point end) {
+        while (true) {
+            pid_t rc = waitpid(pid, &status, WNOHANG);
+            if (rc == pid || (rc < 0 && errno != EINTR)) return true;
+            if (std::chrono::steady_clock::now() >= end) return false;
+            if (rc == 0) usleep(5000);
+        }
+    };
+    if (timed_out || (timeout_ms > 0 && !waitUntil(deadline))) {
         DBG("runAdbProcess: exceeded %d ms wall clock, killing pid %d\n", timeout_ms, (int)pid);
         kill(pid, SIGTERM);
-        usleep(100000);
-        kill(pid, SIGKILL);
+        if (!waitUntil(std::chrono::steady_clock::now() + std::chrono::milliseconds(100))) {
+            kill(pid, SIGKILL);
+            while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+        }
+    } else if (timeout_ms <= 0) {
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
     }
-
-    int status = 0;
-    waitpid(pid, &status, 0);
     ADBUtils::TrimTrailingNewlines(output);
     return output;
 }

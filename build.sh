@@ -72,13 +72,15 @@ if [[ -f "$SD/CMakeCache.txt" ]]; then
 fi
 
 DIR="$SD/_$(echo "$TYPE" | tr A-Z a-z)"
+if [[ -L "$DIR" ]] || { [[ -e "$DIR" ]] && ! is_build_tree "$DIR"; }; then
+    echo "Unrecognized build directory: $DIR" >&2
+    exit 1
+fi
 if (( CLEAN )) && [[ -e "$DIR" || -L "$DIR" ]]; then
-    is_build_tree "$DIR" || { echo "Unrecognized build directory: $DIR" >&2; exit 1; }
     rm -rf -- "$DIR"
 fi
 
 if [[ -f "$DIR/CMakeCache.txt" ]] && ! grep -q '^CMAKE_GENERATOR:INTERNAL=Ninja$' "$DIR/CMakeCache.txt"; then
-    is_build_tree "$DIR" || { echo "Unrecognized build directory: $DIR" >&2; exit 1; }
     echo "Generator changed, recreating $DIR..."
     rm -rf -- "$DIR"
 fi
@@ -99,7 +101,17 @@ cmake -G Ninja -DCMAKE_BUILD_TYPE="$TYPE" \
 ninja
 
 # Package a copy: preserve the original debug map and object files for dSYM generation.
-rm -rf "$PWD/package"
+is_build_tree "$DIR" && [[ "$DIR" -ef . && ! -L package && ! -L package/far2l.app ]] || {
+    echo "Refusing to clean unverified package directory" >&2
+    exit 1
+}
+if [[ -e package/far2l.app ]]; then
+    [[ -f package/far2l.app/Contents/MacOS/far2l ]] || {
+        echo "Unrecognized application bundle: $PWD/package/far2l.app" >&2
+        exit 1
+    }
+    rm -rf -- ./package/far2l.app
+fi
 export FAR2L_CODESIGN_CERT="${FAR2L_CODESIGN_CERT:--}"
 cmake --install . --component app --prefix "$PWD/package" --config "$TYPE"
 echo "Application: $PWD/package/far2l.app"

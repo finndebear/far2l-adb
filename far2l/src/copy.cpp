@@ -1102,16 +1102,19 @@ static T AlignPageUp(T v)
 ShellCopyBuffer::ShellCopyBuffer()
 	:
 	Capacity(AlignPageUp((DWORD)COPY_BUFFER_SIZE)),
-	Size(std::min((DWORD)COPY_PIECE_MINIMAL, Capacity)),
-	// allocate page-aligned memory: IO works faster on that, also direct-io requires buffer to be aligned sometimes
-	// OSX lacks aligned_malloc so do it manually
-	Buffer(new char[Capacity + USE_PAGE_SIZE]),
-	Ptr(AlignPageUp(Buffer))
+	Size(std::min((DWORD)COPY_PIECE_MINIMAL, Capacity))
 {}
 
-ShellCopyBuffer::~ShellCopyBuffer()
+ShellCopyBuffer::~ShellCopyBuffer() = default;
+
+bool ShellCopyBuffer::EnsureAllocated()
 {
-	delete[] Buffer;
+	if (!Ptr) {
+		Buffer.reset(new (std::nothrow) char[Capacity + USE_PAGE_SIZE]);
+		if (!Buffer) return false;
+		Ptr = AlignPageUp(Buffer.get());
+	}
+	return true;
 }
 
 static const wchar_t *LastParentComponent(const wchar_t *path)
@@ -3244,7 +3247,7 @@ bool ShellCopy::CopyAsSymlink(const wchar_t *source, const wchar_t *destination,
 COPY_CODES ShellCopy::ShellCopyOneFileNoRetry(const wchar_t *Src, const FAR_FIND_DATA_EX &SrcData,
 		FARString &strDest, int KeepPathPos, int Rename, const std::function<int()> &TakeSource)
 {
-	ResumeBeforeDelete.reset();
+	MoveBeforeDelete.reset();
 	ProgressState.CurCopiedSize = 0;	// Сбросить текущий прогресс
 	ProgressState.CurResumeOffset = 0;
 
@@ -3545,6 +3548,8 @@ COPY_CODES ShellCopy::ShellCopyOneFileNoRetry(const wchar_t *Src, const FAR_FIND
 					&& (CopyCode != COPY_SUCCESS || DestData.dwUnixMode != SrcData.dwUnixMode)) {
 				const std::string &mbDestPath = strDestPath.GetMB();
 				sdc_chmod(mbDestPath.c_str(), DestData.dwUnixMode);
+				if (CopyCode == COPY_SUCCESS && MoveBeforeDelete && !MoveBeforeDelete->RefreshPublishedTarget())
+					return COPY_CANCEL;
 			}
 			if (CopyCode == COPY_SUCCESS) {
 				strCopiedName = PointToName(strDestPath);
@@ -3635,7 +3640,7 @@ static bool SameNamedSource(const char *path, const struct stat &entry, const st
 
 int ShellCopy::DeleteAfterMove(const wchar_t *Name, DWORD Attr)
 {
-	const auto verified = std::exchange(ResumeBeforeDelete, std::nullopt);
+	const auto verified = std::exchange(MoveBeforeDelete, std::nullopt);
 	if (Attr & FILE_ATTRIBUTE_READONLY) {
 		int MsgCode;
 
@@ -3735,6 +3740,22 @@ static bool SameFileVersion(const struct stat &a, const struct stat &b)
 	return a.st_dev == b.st_dev && a.st_ino == b.st_ino && a.st_size == b.st_size
 			&& a.st_mtim.tv_sec == b.st_mtim.tv_sec && a.st_mtim.tv_nsec == b.st_mtim.tv_nsec
 			&& a.st_ctim.tv_sec == b.st_ctim.tv_sec && a.st_ctim.tv_nsec == b.st_ctim.tv_nsec;
+}
+
+bool VerifiedMove::RefreshPublishedTarget()
+{
+	// Publication and permission restoration can change ctime. Only accept
+	// that change on the inode we actually wrote, with the same data version.
+	struct stat published{};
+	if (sdc_stat(Destination.GetMB().c_str(), &published) != 0) return false;
+	auto expected = Target;
+	expected.st_ctim = published.st_ctim;
+	if (!SameFileVersion(expected, published)) {
+		errno = EBUSY;
+		return false;
+	}
+	Target = published;
+	return true;
 }
 
 static bool IsApprovedResumeTarget(const struct stat &current, const FAR_FIND_DATA_EX &approved)
@@ -3856,7 +3877,7 @@ struct stat ShellFileTransfer::VerifyMoveResume(off_t length, const FAR_FIND_DAT
 		throw ErrnoSaver();
 	if (!SameFileVersion(source, checkedSource) || !SameFileVersion(target, checkedTarget)
 			|| !SameFileVersion(checkedTarget, namedTarget)
-			|| !SameNamedSource(Wide2MB(_SrcName).c_str(), _MoveResumeSourceEntry, checkedSource))
+			|| !SameNamedSource(Wide2MB(_SrcName).c_str(), _MoveSourceEntry, checkedSource))
 		throw ErrnoSaver(EIO);
 
 	_MoveResumeSource = checkedSource;
@@ -3871,8 +3892,9 @@ ShellFileTransfer::ShellFileTransfer(const wchar_t *SrcName, const FAR_FIND_DATA
 	_SrcName(SrcName), _strDestName(strDestName), _writePath(writePath), _CopyBuffer(CopyBuffer), _Flags(Flags),
 	_ProgressState(ProgressState), _SrcData(SrcData), _UseCOW(Flags.USECOW), _DiscardOnFailure(createNew)
 {
+	if (!_CopyBuffer.EnsureAllocated()) throw ErrnoSaver(ENOMEM);
 	const bool verify_move_resume = Resume && Flags.MOVE;
-	if (verify_move_resume && sdc_lstat(Wide2MB(SrcName).c_str(), &_MoveResumeSourceEntry) != 0)
+	if (Flags.MOVE && sdc_lstat(Wide2MB(SrcName).c_str(), &_MoveSourceEntry) != 0)
 		throw ErrnoSaver();
 
 	if (!(TakeSource && _SrcFile.AdoptLocalDescriptor(TakeSource()))) {
@@ -3882,6 +3904,14 @@ ShellFileTransfer::ShellFileTransfer(const wchar_t *SrcName, const FAR_FIND_DATA
 						nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN);
 		if (!sourceOpened)
 			throw ErrnoSaver();
+	}
+
+	if (Flags.MOVE && !Resume) {
+		struct stat source{};
+		if (sdc_fstat(_SrcFile.Descriptor(), &source) != 0) throw ErrnoSaver();
+		if (!S_ISREG(source.st_mode) || !SameNamedSource(Wide2MB(SrcName).c_str(), _MoveSourceEntry, source))
+			throw ErrnoSaver(EBUSY);
+		_MoveSourceAtOpen = source;
 	}
 
 	if (_Flags.COPYXATTR) {
@@ -3938,13 +3968,13 @@ ShellFileTransfer::ShellFileTransfer(const wchar_t *SrcName, const FAR_FIND_DATA
 			if (!S_ISREG(source.st_mode) || source.st_size != 0 || target.st_size != 0
 					|| !IsApprovedResumeTarget(target, *resumeTarget)
 					|| (source.st_dev == target.st_dev && source.st_ino == target.st_ino)
-					|| !SameNamedSource(Wide2MB(SrcName).c_str(), _MoveResumeSourceEntry, source))
+					|| !SameNamedSource(Wide2MB(SrcName).c_str(), _MoveSourceEntry, source))
 				throw ErrnoSaver(EBUSY);
 			// With existing metadata already matching, the protected file needs no changes.
 			if (source.st_mtim.tv_sec == target.st_mtim.tv_sec && source.st_mtim.tv_nsec == target.st_mtim.tv_nsec) {
 				FARString destination;
 				ConvertNameToFull(_strDestName, destination);
-				_EmptyMoveResume = VerifiedMoveResume{std::move(destination), _MoveResumeSourceEntry, source, target};
+				_EmptyMoveResume = VerifiedMove{std::move(destination), _MoveSourceEntry, source, target};
 				return;
 			}
 		}
@@ -4038,7 +4068,7 @@ ShellFileTransfer::~ShellFileTransfer()
 		}
 }
 
-std::optional<VerifiedMoveResume> ShellFileTransfer::Do(bool copyResumeAccessMode)
+std::optional<VerifiedMove> ShellFileTransfer::Do(bool copyResumeAccessMode)
 {
 	const bool copyAccessMode = _Flags.COPYACCESSMODE
 			&& (_ModeToCreateWith != _SrcData.dwUnixMode || (g_umask & _SrcData.dwUnixMode) != 0);
@@ -4107,7 +4137,7 @@ std::optional<VerifiedMoveResume> ShellFileTransfer::Do(bool copyResumeAccessMod
 		_DestFile.SetTime(nullptr, nullptr, &_SrcData.ftLastWriteTime, nullptr);
 	}
 
-	std::optional<VerifiedMoveResume> verified;
+	std::optional<VerifiedMove> verified;
 	if (_MoveResumeSource) {
 		if (_ResumePermissions && !_ResumePermissions->Restore())
 			throw ErrnoSaver();
@@ -4123,7 +4153,19 @@ std::optional<VerifiedMoveResume> ShellFileTransfer::Do(bool copyResumeAccessMod
 		const auto target = VerifyMoveResume(_MoveResumeSource->st_size);
 		FARString destination;
 		ConvertNameToFull(_strDestName, destination);
-		verified = VerifiedMoveResume{std::move(destination), _MoveResumeSourceEntry, *_MoveResumeSource, target};
+		verified = VerifiedMove{std::move(destination), _MoveSourceEntry, *_MoveResumeSource, target};
+	} else if (_MoveSourceAtOpen) {
+		struct stat target{};
+		if (sdc_fstat(_DestFile.Descriptor(), &target) != 0) throw ErrnoSaver();
+		const auto &source = *_MoveSourceAtOpen;
+		const auto offset = _AppendPos < 0 ? 0 : _AppendPos;
+		if (!S_ISREG(target.st_mode) || target.st_size < offset || target.st_size - offset != source.st_size
+				|| _ProgressState.CurCopiedSize != static_cast<uint64_t>(source.st_size)
+				|| !SameNamedSource(Wide2MB(_SrcName).c_str(), _MoveSourceEntry, source))
+			throw ErrnoSaver(EBUSY);
+		FARString destination;
+		ConvertNameToFull(_strDestName, destination);
+		verified = VerifiedMove{std::move(destination), _MoveSourceEntry, source, target};
 	}
 	_SrcFile.Close();
 
@@ -4394,7 +4436,9 @@ int ShellCopy::ShellCopyFile(const wchar_t *SrcName, const FAR_FIND_DATA_EX &Src
 		const FARString writePath = destination.StagingPath().empty()
 			? strDestName : FARString(StrMB2Wide(destination.StagingPath()).c_str());
 #if defined(COW_SUPPORTED) && defined(__APPLE__)
-		if (Flags.USECOW && !Append && !Resume) {
+		// Copy-and-delete moves need the opened source and destination descriptors
+		// for identity checks. Same-volume renames still take the fast path.
+		if (Flags.USECOW && !Flags.MOVE && !Append && !Resume) {
 			const std::string mbSrc = Wide2MB(SrcName);
 			const std::string &mbDest = writePath.GetMB();
 			int r = clonefile(mbSrc.c_str(), mbDest.c_str(), 0);
@@ -4418,10 +4462,15 @@ int ShellCopy::ShellCopyFile(const wchar_t *SrcName, const FAR_FIND_DATA_EX &Src
 		}
 #endif
 
-		ResumeBeforeDelete = ShellFileTransfer(SrcName, SrcData, strDestName, writePath, destination.create_new,
+		MoveBeforeDelete = ShellFileTransfer(SrcName, SrcData, strDestName, writePath, destination.create_new,
 				Append != 0, Resume != 0, CopyBuffer, Flags, ProgressState, TakeSource, resumeTarget).Do(copyResumeAccessMode);
 		if (ProgressState.Progress->Cancelled()) return COPY_CANCEL;
-		return destination.PublishFile(strDestName.GetMB(), Flags.COPYACCESSMODE, Flags.COPYXATTR) ? COPY_SUCCESS : COPY_FAILURE;
+		if (Flags.MOVE && !MoveBeforeDelete) return COPY_CANCEL;
+		if (!destination.PublishFile(strDestName.GetMB(), Flags.COPYACCESSMODE, Flags.COPYXATTR))
+			return COPY_FAILURE;
+		if (MoveBeforeDelete && !destination.StagingPath().empty() && !MoveBeforeDelete->RefreshPublishedTarget())
+			return COPY_CANCEL;
+		return COPY_SUCCESS;
 	} catch (ErrnoSaver &) {
 	}
 

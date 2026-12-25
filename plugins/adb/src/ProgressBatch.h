@@ -2,6 +2,8 @@
 
 #include "ADBDialogs.h"
 #include <functional>
+#include <memory>
+#include <string_view>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -70,11 +72,13 @@ BatchResult RunBatch(const std::wstring& title,
                      const std::wstring& dest_label,
                      std::vector<WorkUnit> units);
 
-// Resolve adb's emitted path → size via basename → [(rel_path, size)] index, suffix-match on collisions. 0 on miss.
-uint64_t LookupSubitemSize(
-	const std::unordered_map<std::string, std::vector<std::pair<std::string, uint64_t>>>& index,
-	const std::string& adb_path);
-
-// Build the lookup index from a flat path → size map (used in pre-scan).
-std::unordered_map<std::string, std::vector<std::pair<std::string, uint64_t>>>
-	BuildSubitemIndex(const std::unordered_map<std::string, uint64_t>& file_sizes);
+// Queued callbacks share the prescan owner. Keys and suffixes never copy path bytes.
+using SubitemSizes = std::unordered_map<std::string, uint64_t>;
+struct SubitemIndex {
+	std::shared_ptr<const SubitemSizes> owner;
+	std::unordered_map<std::string_view, uint64_t> paths;
+	std::unordered_map<std::string_view, uint64_t> suffixes;
+};
+using SubitemLookup = std::shared_ptr<const SubitemIndex>;
+SubitemLookup BuildSubitemIndex(std::shared_ptr<const SubitemSizes> sizes);
+uint64_t LookupSubitemSize(const SubitemLookup &index, std::string_view path);

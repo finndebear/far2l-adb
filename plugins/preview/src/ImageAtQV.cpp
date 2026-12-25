@@ -23,6 +23,7 @@ class ImageAtQV : public Threaded
 	{
 		DBG("thread started");
 
+		std::vector<std::pair<std::string, bool>> all_files;
 		std::optional<ImageView> iv;
 		std::string file;
 		SMALL_RECT area;
@@ -46,7 +47,7 @@ class ImageAtQV : public Threaded
 				area.Left, area.Top, area.Right, area.Bottom, file.c_str());
 
 			iv.reset();
-			std::vector<std::pair<std::string, bool> > all_files{{file, false}};
+			all_files = {{file, false}};
 			iv.emplace(0, all_files);
 			if (!iv->Setup(area, &_changing)) {
 				iv.reset();

@@ -7,6 +7,9 @@ fi
 repo=$(cd "$(dirname "$0")/../../.." && pwd)
 test_dir=$(mktemp -d)
 trap 'rm -rf "$test_dir"' EXIT
+printf '%s\n' 'This is plain text saved with a video extension.' > "$test_dir/text.mp4"
+cp "$1" "$test_dir/picture.mp4"
+cp "$3" "$test_dir/movie.jpg"
 sources=("$repo/plugins/preview/tests/optional-codecs.cpp"
     "$repo/plugins/preview/src/Image.cpp"
     "$repo/plugins/preview/src/decoder/ImageDecoder_stb.cpp"
@@ -29,5 +32,5 @@ fi
 for priority in "${priorities[@]}"; do
     "${CXX:-c++}" "${sources[@]}" "${flags[@]}" "${heif_flags[@]}" \
         -DPREVIEW_NATIVE_DEFAULT="$priority" -o "$test_dir/test"
-    "$test_dir/test" "$1" "$2" "$3"
+    "$test_dir/test" "$1" "$2" "$3" "$test_dir/text.mp4" "$test_dir/picture.mp4" "$test_dir/movie.jpg"
 done

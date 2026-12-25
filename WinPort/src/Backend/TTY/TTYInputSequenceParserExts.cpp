@@ -426,42 +426,28 @@ size_t TTYInputSequenceParser::TryParseAsKittyEscapeSequence(const char *s, size
 	return i+1;
 }
 
+// [Vk;Sc;Uc;Kd;Cs;Rc_ with omitted fields defaulting to zero.
+static size_t ParseWinTermFields(const char *s, size_t length, unsigned (&args)[6])
+{
+	unsigned field = 0;
+	for (size_t i = 1; i < length; ++i) {
+		if (s[i] == '_') return i + 1;
+		if (s[i] == ';') {
+			if (++field == 6) return TTY_PARSED_BADSEQUENCE;
+		} else if (s[i] >= '0' && s[i] <= '9') {
+			const unsigned digit = s[i] - '0';
+			if (args[field] > (~0u - digit) / 10) return TTY_PARSED_BADSEQUENCE;
+			args[field] = args[field] * 10 + digit;
+		} else return TTY_PARSED_BADSEQUENCE;
+	}
+	return length < 32 ? TTY_PARSED_WANTMORE : TTY_PARSED_BADSEQUENCE;
+}
+
 size_t TTYInputSequenceParser::TryParseAsWinTermEscapeSequence(const char *s, size_t l)
 {
-	// check for nasty win32-input-mode sequence: as described in
-	// https://github.com/microsoft/terminal/blob/main/doc/specs/%234999%20-%20Improved%20keyboard%20handling%20in%20Conpty.md
-	// [Vk;Sc;Uc;Kd;Cs;Rc_
-	// First char assured to be [ by the caller so need to check that it followed
-	// by up to 6 semicolon-separated integer values ended with underscore, keeping
-	// in mind that some values can be omitted or be empty meaning they're set to zero
-
-	int args[6] = {0};
-	int args_cnt = 0;
-
-	size_t n = 0;
-	for (size_t i = n = 1;; ++i) {
-		if (i == l) {
-			return LIKELY(l < 32) ? TTY_PARSED_WANTMORE : TTY_PARSED_BADSEQUENCE;
-		}
-		if (s[i] == '_' || s[i] == ';') {
-			if (args_cnt == ARRAYSIZE(args)) {
-				return TTY_PARSED_BADSEQUENCE;
-			}
-			if (i > n) {
-				args[args_cnt] = atoi(&s[n]);
-			} else {
-				args[args_cnt] = 0;
-			}
-			++args_cnt;
-			n = i + 1;
-			if (s[i] == '_') {
-				break;
-			}
-
-		} else if (s[i] < '0' || s[i] > '9') {
-			return TTY_PARSED_BADSEQUENCE;
-		}
-	}
+	unsigned args[6]{};
+	const size_t n = ParseWinTermFields(s, l, args);
+	if (n == TTY_PARSED_WANTMORE || n == TTY_PARSED_BADSEQUENCE) return n;
 
 	INPUT_RECORD ir = {};
 	ir.EventType = KEY_EVENT;
@@ -481,40 +467,12 @@ size_t TTYInputSequenceParser::TryParseAsWinTermEscapeSequence(const char *s, si
 	return n;
 }
 
-//work-around for double encoded mouse events in win32-input mode.
-//maybe it will be better not copy/paste TryParseAsWinTermEscapeSequence here
-//but passing yet another flag to it is less readable.
-//so keep it this way until microsoft fix their stuff in the win32-input protocol
+// WinTerm can encode the characters of a mouse report as separate keys.
 size_t TTYInputSequenceParser::TryUnwrappWinDoubleEscapeSequence(const char *s, size_t l)
 {
-	int args[6] = {0};
-	int args_cnt = 0;
-
-	size_t n = 0;
-	for (size_t i = n = 1;; ++i) {
-		if (i == l) {
-			//fprintf(stderr, "\nwant mooore characters... \n");
-			return LIKELY(l < 32) ? TTY_PARSED_WANTMORE : TTY_PARSED_BADSEQUENCE;
-		}
-		if (s[i] == '_' || s[i] == ';') {
- 			if (args_cnt == ARRAYSIZE(args)) {
-				return TTY_PARSED_BADSEQUENCE;
-			}
-			if (i > n) {
-				args[args_cnt] = atoi(&s[n]);
-			} else {
-				args[args_cnt] = 0;
-			}
-			++args_cnt;
-			n = i + 1;
-			if (s[i] == '_') {
-				break;
-			}
-
-		} else if (s[i] < '0' || s[i] > '9') {
-			return TTY_PARSED_BADSEQUENCE;
-		}
-	}
+	unsigned args[6]{};
+	const size_t n = ParseWinTermFields(s, l, args);
+	if (n == TTY_PARSED_WANTMORE || n == TTY_PARSED_BADSEQUENCE) return n;
 
 	if(args[2] > 0 && args[3] == 1){ // only KeyDown and valid char should pass
 		//fprintf(stderr, "Parsed: ==%c==\n", (unsigned char)(args[2]));

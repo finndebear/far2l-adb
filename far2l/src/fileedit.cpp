@@ -68,6 +68,7 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "strmix.hpp"
 #include "exitcode.hpp"
 #include "cache.hpp"
+#include "CopyDestination.hpp"
 #include "constitle.hpp"
 #include "wakeful.hpp"
 #include "DlgGuid.hpp"
@@ -1738,9 +1739,8 @@ void FileEditor::BaseContentWriter::EncodeAndWrite(UINT codepage, const wchar_t 
 		Write(_tmpstr.data(), _tmpstr.size());
 	} else {
 		_tmpcvec.assign(codepage, Str, Length);
-		if (!_tmpcvec.empty()) {
-			Write(_tmpcvec.data(), _tmpcvec.size());
-		}
+		if (_tmpcvec.empty()) throw static_cast<DWORD>(EILSEQ);
+		Write(_tmpcvec.data(), _tmpcvec.size());
 	}
 }
 
@@ -1992,13 +1992,23 @@ int FileEditor::SaveFile(const wchar_t *Name, int Ask, bool bSaveAs, int TextFor
 		try {
 			EcoString::sDebugPrintStats("save phase 0");
 			ContentMeasurer cm;
-			SaveContent(Name, &cm, bSaveAs, TextFormat, codepage, AddSignature, 0);
+			const bool measure = !NewFile && !Flags.Check(FFILEEDIT_NEW);
+			if (measure)
+				SaveContent(Name, &cm, bSaveAs, TextFormat, codepage, AddSignature, 0);
 
-			try {
+			const bool staged = NewFile || Flags.Check(FFILEEDIT_NEW);
+			SaveDestination destination;
+			FARString writePath = Name;
+			if (staged) {
+				if (!destination.Prepare(writePath.GetMB(), NewFile))
+					throw static_cast<DWORD>(errno);
+				writePath = StrMB2Wide(destination.WritePath()).c_str();
+			}
+			{
 				File EditFile;
-				bool EditFileOpened = EditFile.Open(Name, GENERIC_WRITE, FILE_SHARE_READ, nullptr,
-						OPEN_ALWAYS, FILE_ATTRIBUTE_ARCHIVE | FILE_FLAG_SEQUENTIAL_SCAN);
-				if (!EditFileOpened
+				bool EditFileOpened = EditFile.Open(writePath, GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+						staged ? CREATE_NEW : OPEN_ALWAYS, FILE_ATTRIBUTE_ARCHIVE | FILE_FLAG_SEQUENTIAL_SCAN);
+				if (!staged && !EditFileOpened
 						&& (WINPORT(GetLastError)() == ERROR_NOT_SUPPORTED
 								|| WINPORT(GetLastError)() == ERROR_CALL_NOT_IMPLEMENTED)) {
 					EditFileOpened = EditFile.Open(Name, GENERIC_WRITE, FILE_SHARE_READ, nullptr,
@@ -2011,7 +2021,7 @@ int FileEditor::SaveFile(const wchar_t *Name, int Ask, bool bSaveAs, int TextFor
 					throw WINPORT(GetLastError)();
 				}
 
-				if (!Flags.Check(FFILEEDIT_NEW)) {
+				if (measure) {
 					if (!EditFile.AllocationRequire(cm.MeasuredSize))
 						throw WINPORT(GetLastError)();
 				}
@@ -2021,14 +2031,11 @@ int FileEditor::SaveFile(const wchar_t *Name, int Ask, bool bSaveAs, int TextFor
 				SaveContent(Name, &cs, bSaveAs, TextFormat, codepage, AddSignature, 1);
 				cs.Flush();
 
-				EditFile.SetEnd();
-
-			} catch (...) {
-				if (Flags.Check(FFILEEDIT_NEW))
-					apiDeleteFile(Name);
-
-				throw;
+				if (!EditFile.SetEnd() || !EditFile.Close())
+					throw WINPORT(GetLastError)();
 			}
+			if (staged && !destination.Publish())
+				throw static_cast<DWORD>(errno);
 		} catch (DWORD ErrorCode) {
 			SysErrorCode = ErrorCode;
 			RetCode = SAVEFILE_ERROR;
@@ -2074,7 +2081,8 @@ int FileEditor::SaveFile(const wchar_t *Name, int Ask, bool bSaveAs, int TextFor
 
 	Show();
 	// ************************************
-	Flags.Clear(FFILEEDIT_NEW);
+	if (RetCode == SAVEFILE_SUCCESS)
+		Flags.Clear(FFILEEDIT_NEW);
 	return RetCode;
 }
 

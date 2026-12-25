@@ -258,13 +258,12 @@ extern "C"
 
 	BOOL WINPORT(MoveFile)(LPCWSTR ExistingFileName, LPCWSTR NewFileName )
 	{
-		struct stat s;
-		if (os_call_int(sdc_stat, ConsumeWinPath(NewFileName).c_str(), &s)==0) {
+		if (os_call_int(RenameNoReplace, ConsumeWinPath(ExistingFileName).c_str(),
+				ConsumeWinPath(NewFileName).c_str()) == 0)
+			return TRUE;
+		if (errno == EEXIST || errno == ENOTEMPTY)
 			WINPORT(SetLastError)(ERROR_ALREADY_EXISTS);
-			return false;
-		}
-
-		return (os_call_int(sdc_rename, ConsumeWinPath(ExistingFileName).c_str(), ConsumeWinPath(NewFileName).c_str())==0);
+		return FALSE;
 	}
 
 	BOOL WINPORT(MoveFileEx)(LPCWSTR ExistingFileName, LPCWSTR NewFileName,DWORD dwFlags)

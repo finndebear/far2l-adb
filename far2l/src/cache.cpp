@@ -61,34 +61,31 @@ bool BufferedFileView::Open(const std::string &PathName)
 	ActualizeFileSize();
 
 	if (FileSize == 0) {
-		std::vector<unsigned char> Tmp(PSEUDOFILE_FULLREAD_BLOCK);
-		for (size_t ofs = 0;;) {
-			ssize_t rv = sdc_read(FD, Tmp.data() + ofs, Tmp.size() - ofs);
-			if (rv <= 0) {
-				Tmp.resize(ofs);
-				break;
+		while (FileSize < PSEUDOFILE_FULLREAD_LIMIT) {
+			if (FileSize == BufferSize) {
+				const DWORD next = BufferSize ? BufferSize * 2 : PSEUDOFILE_FULLREAD_BLOCK;
+				auto grown = static_cast<LPBYTE>(realloc(Buffer, next));
+				if (!grown) {
+					Close();
+					errno = ENOMEM;
+					return false;
+				}
+				Buffer = grown;
+				BufferSize = next;
 			}
-			ofs+= (size_t)rv;
-			if (ofs >= PSEUDOFILE_FULLREAD_LIMIT) {
-				Tmp.resize(ofs);
-				break;
-			}
-			if (Tmp.size() <= ofs) {
-				Tmp.resize(Tmp.size() + PSEUDOFILE_FULLREAD_BLOCK);
-			}
-		}
-		if (!Tmp.empty()) {
-			Buffer = AllocBuffer(Tmp.size());
-			if (!Buffer) {
+			const ssize_t rv = sdc_read(FD, Buffer + FileSize, BufferSize - FileSize);
+			if (rv == 0) break;
+			if (rv < 0) {
+				if (errno == EINTR) continue;
+				const int error = errno;
 				Close();
-				errno = ENOMEM;
+				errno = error;
 				return false;
 			}
-			BufferSize = DWORD(Tmp.size());
-			memcpy(Buffer, Tmp.data(), Tmp.size());
-			FileSize = Tmp.size();
-			BufferBounds.Ptr = 0;
-			BufferBounds.End = Tmp.size();
+			FileSize+= rv;
+		}
+		if (FileSize) {
+			BufferBounds.End = FileSize;
 			PseudoFile = true;
 		}
 	}
@@ -291,7 +288,7 @@ DWORD BufferedFileView::DirectReadAt(UINT64 Ptr, LPVOID Data, DWORD DataSize)
 
 CachedWrite::CachedWrite(File &file)
 	:
-	Buffer(reinterpret_cast<LPBYTE>(malloc(BufferSize))), file(file), FreeSize(BufferSize), Flushed(false)
+	Buffer(reinterpret_cast<LPBYTE>(malloc(BufferSize))), file(file), FreeSize(BufferSize)
 {}
 
 CachedWrite::~CachedWrite()
@@ -305,45 +302,35 @@ CachedWrite::~CachedWrite()
 
 bool CachedWrite::Write(LPCVOID Data, DWORD DataSize)
 {
-	bool Result = false;
-	bool SuccessFlush = true;
-
-	if (Buffer) {
-		if (DataSize > FreeSize) {
-			SuccessFlush = Flush();
+	if (!Buffer || (DataSize > FreeSize && !Flush())) return false;
+	if (DataSize > BufferSize) {
+		auto bytes = static_cast<const unsigned char *>(Data);
+		while (DataSize) {
+			DWORD written = 0;
+			if (!file.Write(bytes, DataSize, &written) || !written) return false;
+			bytes+= written;
+			DataSize-= written;
 		}
-
-		if (SuccessFlush) {
-			if (DataSize > FreeSize) {
-				DWORD WrittenSize = 0;
-
-				if (file.Write(Data, DataSize, &WrittenSize) && DataSize == WrittenSize) {
-					Result = true;
-				}
-			} else {
-				memcpy(&Buffer[BufferSize - FreeSize], Data, DataSize);
-				FreeSize-= DataSize;
-				Flushed = false;
-				Result = true;
-			}
-		}
+	} else {
+		memcpy(Buffer + BufferSize - FreeSize, Data, DataSize);
+		FreeSize-= DataSize;
 	}
-	return Result;
+	return true;
 }
 
 bool CachedWrite::Flush()
 {
-	if (Buffer) {
-		if (!Flushed) {
-			DWORD WrittenSize = 0;
-
-			if (file.Write(Buffer, BufferSize - FreeSize, &WrittenSize, nullptr)
-					&& BufferSize - FreeSize == WrittenSize) {
-				Flushed = true;
-				FreeSize = BufferSize;
-			}
+	if (!Buffer) return false;
+	DWORD offset = 0;
+	while (FreeSize < BufferSize) {
+		DWORD written = 0;
+		const bool ok = file.Write(Buffer + offset, BufferSize - FreeSize, &written);
+		offset+= written;
+		FreeSize+= written;
+		if (!ok || !written) {
+			if (offset) memmove(Buffer, Buffer + offset, BufferSize - FreeSize);
+			return false;
 		}
 	}
-
-	return Flushed;
+	return true;
 }

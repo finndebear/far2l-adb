@@ -1,6 +1,7 @@
 #ifndef FAR_SETTINGS_H
 #define FAR_SETTINGS_H
 #include <string>
+#include <vector>
 #include <stdint.h>
 #include <cstdint>
 #include <atomic>
@@ -40,6 +41,8 @@ private:
 	std::atomic<bool> _enabled{true};
 	std::atomic<bool> _native_implementation{PREVIEW_NATIVE_DEFAULT != 0};
 	std::string _image_masks;
+	std::vector<std::string> _compiled_masks;
+	void CompileMasks();
 
 public:
 	Settings();

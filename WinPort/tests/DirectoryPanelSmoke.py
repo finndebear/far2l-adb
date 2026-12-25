@@ -184,15 +184,20 @@ def check_copy_through_parent(executable, root, missing=False):
         terminal.close()
 
 
-def check_resumed_move(executable, root, target, replace, write_only=False, bad_prefix=False, empty=False):
+def check_file_move(executable, root, target, replace, write_only=False, bad_prefix=False, empty=False, operation="resume"):
     source = root / "source"
     source.mkdir(parents=True)
-    item, destination = source / "file.dat", target / "file.dat"
+    filtered = operation in ("copy", "overwrite")
+    relative = "sub/file.dat" if filtered else "file.dat"
+    item, destination = source / relative, target / relative
+    item.parent.mkdir(exist_ok=True)
     original = b"" if empty else b"matching prefix" + bytes(range(256)) * 300
     item.write_bytes(original)
     item.chmod(0o400)
     prefix = b"wrong prefix" if bad_prefix else b"matching prefix"
-    destination.write_bytes(b"" if empty or write_only else prefix)
+    if operation != "copy":
+        destination.parent.mkdir(exist_ok=True)
+        destination.write_bytes(b"" if empty or write_only else prefix)
     if empty:
         stamp = 1_700_000_000_000_000_000
         os.utime(item, ns=(stamp, stamp))
@@ -216,12 +221,21 @@ def check_resumed_move(executable, root, target, replace, write_only=False, bad_
     try:
         terminal.select_first()
         terminal.send(b"\x1b[17~")
-        terminal.wait_for(b"Rename/Move")
+        if filtered:
+            # Filtering a directory forces copy + delete even on the same volume.
+            row, column = wait_position(terminal, b"se filter")
+            click(terminal, column - 4, row)
+        else:
+            terminal.wait_for(b"Rename/Move")
         previous_reads = terminal.panel_reads(source)
         terminal.send(b"\r")
-        row, column = wait_position(terminal, b"esume")
-        terminal.output.clear()
-        click(terminal, column, row)
+        if operation == "overwrite":
+            terminal.wait_for(b"File already exists", b"Overwrite")
+            terminal.send(b"o")
+        elif operation != "copy":
+            row, column = wait_position(terminal, b"pend" if operation == "append" else b"esume")
+            terminal.output.clear()
+            click(terminal, column, row)
         if bad_prefix or empty or replace in ("before-write", "fifo"):
             terminal.wait_for(b"The file is read only", b"{ Resume }")
             if replace in ("before-write", "fifo"):
@@ -309,15 +323,17 @@ def check_resumed_move(executable, root, target, replace, write_only=False, bad_
             terminal.wait_for(b"Cannot move")
             terminal.send(b"\r")
         terminal.wait_panel_refresh(source, previous_reads)
+        expected = prefix + original if operation == "append" else original
         if replace is None:
-            if item.exists() or destination.read_bytes() != original:
-                raise RuntimeError("F6 did not finish a verified resume")
+            if item.exists() or destination.read_bytes() != expected:
+                raise RuntimeError("F6 did not finish a verified move")
         else:
-            untouched = destination if replace == "source" else item
+            actual_source = preserved if replace == "source" else item
+            actual_destination = destination if replace == "source" else preserved
             if (not replaced.exists() or replaced.read_bytes() != b"another process's file"
-                    or untouched.read_bytes() != original or preserved.read_bytes() != original):
+                    or actual_source.read_bytes() != original or actual_destination.read_bytes() != expected):
                 raise RuntimeError(f"F6 affected files after the {replace} changed during confirmation")
-        print(f"F6 resume verified after confirmation (path replaced: {replace or 'none'})")
+        print(f"F6 {operation} verified after confirmation (path replaced: {replace or 'none'})")
     except Exception:
         if terminal.log.exists():
             print(terminal.log.read_text(errors="replace")[-4000:], file=sys.stderr)
@@ -368,30 +384,36 @@ def main():
         check_copy_through_parent(executable, root / "parent-copy-missing", missing=True)
         same_volume = root / "same-volume"
         same_volume.mkdir()
-        check_resumed_move(executable, root / "rprobe-copy-mode", same_volume, "copy-mode")
+        check_file_move(executable, root / "rprobe-copy-mode", same_volume, "copy-mode")
+        for operation in ("copy", "overwrite", "append"):
+            for index, replace in enumerate((None, "source", "destination")):
+                tag = f"{operation[0]}probe-{index}"
+                target = root / f"target-{tag}"
+                target.mkdir()
+                check_file_move(executable, root / tag, target, replace, operation=operation)
         if os.geteuid():
             with tempfile.TemporaryDirectory(prefix="far2l-rprobe-", dir=root) as target:
-                check_resumed_move(executable, root / "rprobe-protected-mode", pathlib.Path(target),
+                check_file_move(executable, root / "rprobe-protected-mode", pathlib.Path(target),
                                    "protected-mode", empty=True)
         if args.move_target:
             with tempfile.TemporaryDirectory(prefix="far2l-move-", dir=args.move_target) as target:
                 check_move(executable, root, pathlib.Path(target).resolve())
             for index, replace in enumerate((None, "source", "destination")):
                 with tempfile.TemporaryDirectory(prefix="far2l-rprobe-", dir=args.move_target) as target:
-                    check_resumed_move(executable, root / f"rprobe-{index}", pathlib.Path(target).resolve(), replace)
+                    check_file_move(executable, root / f"rprobe-{index}", pathlib.Path(target).resolve(), replace)
             with tempfile.TemporaryDirectory(prefix="far2l-rprobe-", dir=args.move_target) as target:
-                check_resumed_move(executable, root / "rprobe-bad-prefix", pathlib.Path(target).resolve(),
+                check_file_move(executable, root / "rprobe-bad-prefix", pathlib.Path(target).resolve(),
                                    None, bad_prefix=True)
             for variant in ("before-write", "fifo", "setid"):
                 with tempfile.TemporaryDirectory(prefix="far2l-rprobe-", dir=args.move_target) as target:
-                    check_resumed_move(executable, root / f"rprobe-{variant}", pathlib.Path(target).resolve(), variant)
+                    check_file_move(executable, root / f"rprobe-{variant}", pathlib.Path(target).resolve(), variant)
             for variant in (None, "timestamp") if os.geteuid() else (None,):
                 with tempfile.TemporaryDirectory(prefix="far2l-rprobe-", dir=args.move_target) as target:
-                    check_resumed_move(executable, root / f"rprobe-empty-{variant}", pathlib.Path(target).resolve(),
+                    check_file_move(executable, root / f"rprobe-empty-{variant}", pathlib.Path(target).resolve(),
                                        variant, empty=True)
             if sys.platform.startswith("linux"):
                 with tempfile.TemporaryDirectory(prefix="far2l-rprobe-", dir=args.move_target) as target:
-                    check_resumed_move(executable, root / "rprobe-write-only", pathlib.Path(target).resolve(),
+                    check_file_move(executable, root / "rprobe-write-only", pathlib.Path(target).resolve(),
                                        None, write_only=True)
             with tempfile.TemporaryDirectory(prefix="far2l-rprobe-", dir=args.move_target) as target:
                 check_resumed_link(executable, root / "rprobe-linked", pathlib.Path(target).resolve())

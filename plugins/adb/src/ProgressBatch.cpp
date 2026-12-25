@@ -20,36 +20,38 @@ void NudgeDialog()
 
 }  // namespace
 
-uint64_t LookupSubitemSize(
-	const std::unordered_map<std::string, std::vector<std::pair<std::string, uint64_t>>>& index,
-	const std::string& adb_path)
+uint64_t LookupSubitemSize(const SubitemLookup &index, std::string_view path)
 {
-	if (adb_path.empty()) return 0;
-	const std::string bn = PathBasename(adb_path);
-	auto it = index.find(bn);
-	if (it == index.end() || it->second.empty()) return 0;
-	if (it->second.size() == 1) return it->second[0].second;
-	// Basename collision: suffix-match in either direction (adb path may be longer or shorter).
-	for (const auto& kv : it->second) {
-		const auto& rel_path = kv.first;
-		if (adb_path == rel_path) return kv.second;
-		if (adb_path.size() > rel_path.size()
-		    && adb_path.compare(adb_path.size() - rel_path.size(), rel_path.size(), rel_path) == 0
-		    && adb_path[adb_path.size() - rel_path.size() - 1] == '/') return kv.second;
-		if (rel_path.size() > adb_path.size()
-		    && rel_path.compare(rel_path.size() - adb_path.size(), adb_path.size(), adb_path) == 0
-		    && rel_path[rel_path.size() - adb_path.size() - 1] == '/') return kv.second;
+	if (!index || path.empty()) return 0;
+	while (path.substr(0, 2) == "./") path.remove_prefix(2);
+	// ADB sometimes prepends the absolute source directory. Try the longest
+	// component-aligned path first, and only then a unique abbreviated path.
+	auto relative = path;
+	for (;;) {
+		auto it = index->paths.find(relative);
+		if (it != index->paths.end()) return it->second;
+		const auto slash = relative.find('/');
+		if (slash == relative.npos) break;
+		relative.remove_prefix(slash + 1);
 	}
-	return 0;
+	auto it = index->suffixes.find(path);
+	if (it == index->suffixes.end()) it = index->suffixes.find(relative);
+	return it == index->suffixes.end() ? 0 : it->second;
 }
 
-std::unordered_map<std::string, std::vector<std::pair<std::string, uint64_t>>>
-BuildSubitemIndex(const std::unordered_map<std::string, uint64_t>& file_sizes)
+SubitemLookup BuildSubitemIndex(std::shared_ptr<const SubitemSizes> sizes)
 {
-	std::unordered_map<std::string, std::vector<std::pair<std::string, uint64_t>>> idx;
-	idx.reserve(file_sizes.size());
-	for (const auto& kv : file_sizes) {
-		idx[PathBasename(kv.first)].emplace_back(kv.first, kv.second);
+	auto idx = std::make_shared<SubitemIndex>();
+	idx->owner = std::move(sizes);
+	idx->paths.reserve(idx->owner->size());
+	for (const auto &kv : *idx->owner) {
+		std::string_view path = kv.first;
+		idx->paths.emplace(path, kv.second);
+		for (auto slash = path.find('/'); slash != path.npos; slash = path.find('/')) {
+			path.remove_prefix(slash + 1);
+			auto result = idx->suffixes.emplace(path, kv.second);
+			if (!result.second) result.first->second = 0; // ambiguous
+		}
 	}
 	return idx;
 }

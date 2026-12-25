@@ -12,6 +12,7 @@
 #include "farplug-wide.h"
 
 #include "LibMtpBackend.h"
+#include "DownloadPlan.h"
 #include "ProgressBatch.h"
 
 struct ProgressState;
@@ -135,16 +136,6 @@ private:
                                       bool auto_create_dirs = true,
                                       const ResolveBase& base = ResolveBase());
 
-    // Case-fold scan on FAT-class storages (catches "Test.txt"/"test.txt"); strict find on ext4.
-    const proto::ObjectEntry* FindExistingByName(
-        const std::map<std::string, proto::ObjectEntry>& m,
-        const std::string& name,
-        uint32_t storage_id) const;
-
-    // Lowest-N suffix not present in `taken` (collision-aware via NamesEqual on FAT). "ucl" → "ucl(2)" → "ucl(3)" ... preserving extension: "a.txt" → "a(2).txt".
-    std::string FindFreeName(const std::map<std::string, proto::ObjectEntry>& taken,
-                             const std::string& base, uint32_t storage_id) const;
-
     // True if user-typed F5/F6 destination should route to the in-device copy/move engine instead of host xfer. Catches dot-prefixed paths, storage-rooted paths (with optional leading slash), and bare names (treated as device targets to be auto-created).
     bool IsInDevicePathSyntax(const std::string& s) const;
 
@@ -169,11 +160,10 @@ private:
                            const std::string& dst_label = std::string());
 
     // Recursive download; tr (non-null) gets per-file Tick + final CompleteFile for RunBatch accounting; nullptr = fire-and-forget (silent OPM_VIEW).
-    proto::Status DownloadRecursive(uint32_t storage_id,
-                                    uint32_t handle,
+    proto::Status DownloadRecursive(uint32_t handle,
                                     const std::string& local_root,
                                     proto::CancellationToken token,
-                                    class ProgressTracker* tr, unsigned depth = 0);
+                                    class ProgressTracker* tr, const DownloadPlan& plan);
 
     proto::Status UploadRecursive(const std::string& local_dir,
                                   const std::string& remote_name,
@@ -183,20 +173,13 @@ private:
                                   proto::CancellationSource* cancel_src,
                                   class ProgressTracker* tr);
 
-    // Host-staged copy fallback (download → upload) for devices refusing Copy_Object; owns its progress dialog.
-    proto::Status ManualCopyViaHost(uint32_t src_handle,
-                                    const proto::ObjectEntry& src_stat,
-                                    uint32_t dst_storage_id,
-                                    uint32_t dst_parent,
-                                    const std::string& new_name);
-
     // Inline variant: caller-supplied tracker/cancel so batch shares one progress dialog instead of one-modal-per-item.
     proto::Status ManualCopyViaHostInline(uint32_t src_handle,
                                           const proto::ObjectEntry& src_stat,
                                           uint32_t dst_storage_id,
                                           uint32_t dst_parent,
                                           const std::string& new_name, uint32_t approved_handle,
-                                          class ProgressTracker& tr,
+                                          class ProgressTracker& tr, DownloadPlan& plan,
                                           proto::CancellationToken token,
                                           proto::CancellationSource* cancel_src);
 

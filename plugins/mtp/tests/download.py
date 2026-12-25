@@ -48,7 +48,9 @@ int main(int argc, char** argv) {
     std::ofstream("dest") << "original";
     assert(!backend.Download(1, "dest", {}, source.Token()).ok && Read("dest") == "original");
     {
-        StagedFile stage("dest", true);
+        struct stat st{};
+        assert(!lstat("dest", &st));
+        StagedFile stage("dest", ApprovedDestination(st));
         assert(stage);
         fail = true;
         auto result = backend.Download(1, stage.Path(), {}, source.Token());
@@ -56,7 +58,9 @@ int main(int argc, char** argv) {
     }
     assert(Read("dest") == "original");
     {
-        StagedFile stage("dest", true);
+        struct stat st{};
+        assert(!lstat("dest", &st));
+        StagedFile stage("dest", ApprovedDestination(st));
         fail = false;
         cancelled = true;
         auto result = backend.Download(1, stage.Path(), {}, source.Token());
@@ -64,7 +68,9 @@ int main(int argc, char** argv) {
     }
     assert(Read("dest") == "original");
     {
-        StagedFile stage("dest", true);
+        struct stat st{};
+        assert(!lstat("dest", &st));
+        StagedFile stage("dest", ApprovedDestination(st));
         cancelled = false;
         CancellationSource next;
         assert(backend.Download(1, stage.Path(), {}, next.Token()).ok);
@@ -72,13 +78,21 @@ int main(int argc, char** argv) {
     }
     assert(Read("dest") == "download");
     {
-        StagedFile stage("dest", true);
+        struct stat st{};
+        assert(!lstat("dest", &st));
+        StagedFile stage("dest", ApprovedDestination(st));
         std::ofstream(stage.Path()) << "replacement";
         assert(rename("dest", "retained") == 0);
         std::ofstream("dest") << "different file";
         assert(!stage.Publish() && errno == EEXIST);
     }
     assert(Read("retained") == "download" && Read("dest") == "different file");
+    struct stat approved{};
+    assert(!lstat("dest", &approved));
+    assert(!rename("dest", "old"));
+    std::ofstream("dest") << "later";
+    StagedFile stale("dest", ApprovedDestination(approved));
+    assert(!stale && errno == EEXIST && Read("dest") == "later");
     for (auto name : {"", ".", "..", "part/name"}) assert(!IsLocalFileName(name));
     assert(!IsLocalFileName(std::string_view("a\0b", 3)));
     assert(IsLocalFileName("O'Brien \\ files"));

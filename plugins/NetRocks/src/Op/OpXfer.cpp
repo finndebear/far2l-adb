@@ -1,4 +1,6 @@
 #include <algorithm>
+#include <cstring>
+#include <vector>
 #include <utils.h>
 #include <TimeUtils.h>
 #include "OpXfer.h"
@@ -113,6 +115,8 @@ BackgroundTaskStatus OpXfer::GetStatus()
 		std::lock_guard<std::mutex> locker(_state.mtx);
 		if (!_state.finished)
 			return _state.paused ? BTS_PAUSED : BTS_ACTIVE;
+		if ((_op_mode & OPM_SILENT) && (_state.aborting || _state.stats.count_skips))
+			return BTS_ABORTED;
 	}
 
 	WaitThread();
@@ -175,6 +179,33 @@ void OpXfer::Abort()
 	_base_host->Abort();
 }
 
+// Local hosts distinguish ENOENT. Older remote brokers return only a text
+// error, so require a successful parent listing before inferring absence.
+static bool ReadDestination(IHost &host, const std::string &path, FileInformation &info)
+{
+	try {
+		host.GetInformation(info, path, false);
+		return true;
+	} catch (const ProtocolMissingError &) {
+		return false;
+	} catch (const ProtocolError &) {
+		IHost::Identity id;
+		host.GetIdentity(id);
+		if (id.protocol.empty()) throw;
+		const auto slash = path.rfind('/');
+		const auto parent = slash == std::string::npos ? "./" : path.substr(0, slash + 1);
+		const auto basename = path.substr(slash + 1);
+		auto listing = host.DirectoryEnum(parent);
+		if (!listing) throw;
+		std::string name, owner, group;
+		FileInformation entry{};
+		while (listing->Enum(name, owner, group, entry)) {
+			if (name == basename || !strcasecmp(name.c_str(), basename.c_str())) throw;
+		}
+		return false;
+	}
+}
+
 void OpXfer::Process()
 {
 	Globals::BackgroundTaskScope bg_task_scope;
@@ -193,7 +224,8 @@ void OpXfer::Process()
 					try {
 						path_dst = _dst_dir;
 						path_dst+= i->substr(_base_dir.size());
-						if (IsDstPathExists(path_dst)) {
+						FileInformation target{};
+						if (ReadDestination(*_dst_host, path_dst, target)) {
 							throw std::runtime_error("already exists");
 						}
 						_base_host->Rename(*i, path_dst);
@@ -315,13 +347,13 @@ void OpXfer::Transfer()
 		if (S_ISDIR(e.second.mode) || S_ISLNK(e.second.mode))
 			CheckDistinctFiles(e.first, path_dst);
 
-		FileInformation existing_file_info;
-		bool existing = false;
-		try {
-			_dst_host->GetInformation(existing_file_info, path_dst);
-			existing = true;
-		} catch (std::exception &ex) { (void)ex; } // FIXME: distinguish unexistence of file from IO failure
-
+		FileInformation existing_file_info{};
+		bool existing = false, queried = false;
+		WhatOnErrorWrap<WEK_QUERYINFO>(_wea_state, _state, _dst_host.get(), path_dst, [&] {
+			existing = ReadDestination(*_dst_host, path_dst, existing_file_info);
+			queried = true;
+		});
+		if (!queried) continue; // Skip must not fall through to FilePut.
 
 		if (S_ISLNK(e.second.mode)) {
 			if (existing || SymlinkCopy(e.first, path_dst)) {
@@ -361,6 +393,7 @@ void OpXfer::Transfer()
 			}
 
 		} else {
+			bool resume = false;
 			if (existing) {
 				auto xoa = _default_xoa;
 				if (xoa == XOA_OVERWRITE_IF_NEWER_OTHERWISE_ASK) {
@@ -372,7 +405,7 @@ void OpXfer::Transfer()
 					xoa = ConfirmOverwrite(_kind, _direction, path_dst, e.second.modification_time, e.second.size,
 								existing_file_info.modification_time, existing_file_info.size).Ask(_default_xoa);
 					if (xoa == XOA_CANCEL) {
-						return;
+						throw AbortError();
 					}
 				}
 				if (xoa == XOA_OVERWRITE_IF_NEWER) {
@@ -381,6 +414,7 @@ void OpXfer::Transfer()
 				}
 				if (xoa == XOA_RESUME) {
 					if (existing_file_info.size < e.second.size) {
+						resume = true;
 						std::lock_guard<std::mutex> lock(_state.mtx);
 						_state.stats.all_complete+= existing_file_info.size;
 						_state.stats.file_complete = existing_file_info.size;
@@ -394,6 +428,7 @@ void OpXfer::Transfer()
 
 				if (xoa == XOA_SKIP) {
 					std::lock_guard<std::mutex> lock(_state.mtx);
+					_state.stats.count_skips++;
 					_state.stats.all_complete+= e.second.size;
 					_state.stats.file_complete+= e.second.size;
 					_state.stats.count_complete++;
@@ -403,7 +438,7 @@ void OpXfer::Transfer()
 
 			// Conflict handling can change path_dst (create a different name).
 			CheckDistinctFiles(e.first, path_dst);
-			if (_on_site_move) try {
+			if (_on_site_move && !resume) try {
 				_base_host->Rename(e.first, path_dst);
 				std::lock_guard<std::mutex> lock(_state.mtx);
 				_state.stats.all_complete+= e.second.size;
@@ -417,7 +452,7 @@ void OpXfer::Transfer()
 					ex.what(), e.first.c_str(), path_dst.c_str());
 			}
 
-			if (_on_site_copy) try {
+			if (_on_site_copy && !resume) try {
 				_base_host->FileCopy(e.first, path_dst);
 				std::lock_guard<std::mutex> lock(_state.mtx);
 				_state.stats.all_complete+= e.second.size;
@@ -435,7 +470,7 @@ void OpXfer::Transfer()
 					ex.what(), e.first.c_str(), path_dst.c_str());
 			}
 
-			if (FileCopyLoop(e.first, path_dst, e.second)) {
+			if (FileCopyLoop(e.first, path_dst, e.second, resume)) {
 				CopyAttributes(path_dst, e.second);
 				if (_kind == XK_MOVE) {
 					FileDelete(e.first);
@@ -530,26 +565,55 @@ void OpXfer::EnsureProgressConsistency()
 	}
 }
 
-bool OpXfer::FileCopyLoop(const std::string &path_src, const std::string &path_dst, FileInformation &info)
+static void VerifyTransferBytes(IHost &source, IHost &destination, const std::string &from,
+		const std::string &to, unsigned long long bytes, bool complete)
+{
+	auto src = source.FileGet(from, 0);
+	auto dst = destination.FileGet(to, 0);
+	std::vector<char> left(32768), right(left.size());
+	while (bytes) {
+		const auto count = src->Read(left.data(), std::min<unsigned long long>(left.size(), bytes));
+		if (!count) throw ProtocolError("Source shortened during transfer");
+		for (size_t pos = 0; pos < count;) {
+			const auto n = dst->Read(right.data() + pos, count - pos);
+			if (!n) throw ProtocolError("Incomplete destination");
+			pos += n;
+		}
+		if (memcmp(left.data(), right.data(), count) != 0)
+			throw ProtocolError("Destination contents differ. Retry with Overwrite.");
+		bytes -= count;
+	}
+	if (complete && (src->Read(left.data(), 1) || dst->Read(right.data(), 1)))
+		throw ProtocolError("File size changed during transfer");
+}
+
+bool OpXfer::FileCopyLoop(const std::string &path_src, const std::string &path_dst, FileInformation &info, bool resume)
 {
 	for (IHost *indicted = nullptr;;) try {
 		unsigned long long file_complete;
-		if (indicted) { // retrying...
-			indicted->ReInitialize();
-			indicted = _dst_host.get();
-			file_complete = _dst_host->GetSize(path_dst);
-
-			ProgressStateUpdate psu(_state);
-			const auto previous = _state.stats.file_complete;
-			if (file_complete >= previous) _state.stats.all_complete+= file_complete - previous;
-			else _state.stats.all_complete-= previous - file_complete;
-			_state.stats.file_complete = file_complete;
-			EnsureProgressConsistency();
-		} else {
+		{
 			ProgressStateUpdate psu(_state);
 			file_complete = _state.stats.file_complete;
 		}
+		if (indicted) { // retrying...
+			resume = true;
+			indicted->ReInitialize();
+			indicted = _dst_host.get();
+			// A failure before FilePut leaves the old destination untouched.
+			// Never credit bytes beyond our last successful write.
+			const auto credited = file_complete;
+			if (credited) file_complete = std::min(credited, _dst_host->GetSize(path_dst));
 
+			ProgressStateUpdate psu(_state);
+			_state.stats.all_complete-= credited - file_complete;
+			_state.stats.file_complete = file_complete;
+			EnsureProgressConsistency();
+		}
+
+		if (file_complete) {
+			indicted = nullptr;
+			VerifyTransferBytes(*_base_host, *_dst_host, path_src, path_dst, file_complete, false);
+		}
 		indicted = _base_host.get();
 		std::shared_ptr<IFileReader> reader = _base_host->FileGet(path_src, file_complete);
 		indicted = _dst_host.get();
@@ -659,6 +723,8 @@ bool OpXfer::FileCopyLoop(const std::string &path_src, const std::string &path_d
 		}
 	}
 
+	if (resume && _kind == XK_MOVE)
+		VerifyTransferBytes(*_base_host, *_dst_host, path_src, path_dst, info.size, true);
 	return true;
 }
 

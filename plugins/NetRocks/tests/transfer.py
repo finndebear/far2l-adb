@@ -18,7 +18,7 @@ prefix = r'''
 #define BUFFER_SIZE_GRANULARITY 32768
 #define EXTRA_NEEDED_MODE (S_IRUSR|S_IWUSR)
 int g_netrocks_verbosity=0;
-enum {XD_UPLOAD,XD_DOWNLOAD,WEK_UPLOAD,WEK_DOWNLOAD,WEK_CROSSLOAD,WEA_SKIP,WEA_RETRY};
+enum {XD_UPLOAD,XD_DOWNLOAD,WEK_UPLOAD,WEK_DOWNLOAD,WEK_CROSSLOAD,WEA_SKIP,WEA_RETRY,XK_MOVE,XK_COPY};
 struct ProtocolError:std::runtime_error {using std::runtime_error::runtime_error;};
 struct AbortError:std::runtime_error {AbortError():std::runtime_error("abort"){} };
 struct FileInformation {unsigned long long size=131072; unsigned mode=0644;};
@@ -50,12 +50,16 @@ struct MemoryWriter:IFileWriter {
     void WriteComplete() override {}
 };
 struct IHost {
-    std::vector<char> data;int calls=0;bool fault=false;
+    std::vector<char> data;int calls=0;bool fault=false, fail_open=false, corrupt=false;
     bool IsSameFile(const std::string&a,const std::string&b){return a==b;}
     void ReInitialize(){}
     std::string SiteName(){return "mock";}
     unsigned long long GetSize(const std::string&){return data.size();}
-    std::shared_ptr<IFileReader> FileGet(const std::string&,unsigned long long p){return std::make_shared<MemoryReader>(data,p);}
+    std::shared_ptr<IFileReader> FileGet(const std::string&,unsigned long long p){
+        if(fail_open){fail_open=false;throw ProtocolError("open failed");}
+        if(corrupt && calls>0)data.back()='z';
+        return std::make_shared<MemoryReader>(data,p);
+    }
     std::shared_ptr<IFileWriter> FilePut(const std::string&,mode_t,unsigned long long,unsigned long long p){if(!p)data.clear();return std::make_shared<MemoryWriter>(data,p,calls,fault);}
 };
 struct OpXfer {
@@ -65,24 +69,48 @@ struct OpXfer {
     std::shared_ptr<Errors> _wea_state=std::make_shared<Errors>();
     IOBuffer _io_buf{65536,32768,16777216};
     int _direction=XD_UPLOAD;
+    int _kind=XK_MOVE;
     void CheckDistinctFiles(const std::string&,const std::string&);
     void EnsureProgressConsistency();
-    bool FileCopyLoop(const std::string&,const std::string&,FileInformation&);
+    bool FileCopyLoop(const std::string&,const std::string&,FileInformation&,bool);
 };
 '''
 main = r'''
 int main() {
     OpXfer x;FileInformation info;
     x._base_host->data.assign(info.size,'a');x._dst_host->fault=true;
-    bool ok=x.FileCopyLoop("src","dst",info);
+    bool ok=x.FileCopyLoop("src","dst",info,false);
     printf("Retry: success=%d, actual_bytes=%zu, file_complete=%llu, all_complete=%llu, all_total=%llu\n",ok,x._dst_host->data.size(),x._state.stats.file_complete,x._state.stats.all_complete,x._state.stats.all_total);
     assert(ok && x._dst_host->data==x._base_host->data && x._state.stats.all_complete==131072);
     OpXfer y;FileInformation same;
     y._base_host->data.assign(same.size,'b');y._dst_host=y._base_host;
     y._same_host=true;
     bool rejected=false;
-    try { y.CheckDistinctFiles("same", "same"); y.FileCopyLoop("same","same",same); } catch (const ProtocolError&) {rejected=true;}
+    try { y.CheckDistinctFiles("same", "same"); y.FileCopyLoop("same","same",same,false); } catch (const ProtocolError&) {rejected=true;}
     assert(rejected && y._base_host->data.size()==same.size);
+    for (unsigned old_size : {32768u,131072u,262144u}) {
+        OpXfer retry;
+        retry._base_host->data.assign(info.size,'a');
+        retry._base_host->fail_open=true;
+        retry._dst_host->data.assign(old_size,'b');
+        assert(retry.FileCopyLoop("src","dst",info,false));
+        assert(retry._dst_host->calls && retry._base_host->data==retry._dst_host->data);
+        assert(retry._state.stats.count_retries==1 && retry._state.stats.all_complete==info.size);
+    }
+    for (int test : {0,1,2,3}) {
+        OpXfer resume;
+        resume._base_host->data.assign(info.size,'a');
+        const auto offset=test==3 ? 0u : 32768u;
+        resume._dst_host->data.assign(offset,test==0?'b':'a');
+        resume._dst_host->corrupt=test>=2;
+        resume._state.stats.file_complete=resume._state.stats.all_complete=offset;
+        bool remove_source=false;
+        try { remove_source=resume.FileCopyLoop("src","dst",info,true); } catch(const ProtocolError&) {}
+        assert(remove_source==(test==1));
+        if(test==0) assert(!resume._dst_host->calls && resume._dst_host->data.front()=='b');
+        if(test==1) assert(resume._dst_host->data==resume._base_host->data);
+        if(test>=2) assert(resume._dst_host->calls && resume._dst_host->data.back()=='z');
+    }
 }
 '''
 check('Transfer retries and same-file source protection',prefix+section('plugins/NetRocks/src/Op/OpXfer.cpp','void OpXfer::CheckDistinctFiles(', 'void OpXfer::DirectoryCopy(')+main)

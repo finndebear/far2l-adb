@@ -217,6 +217,8 @@ bool PluginW::LoadFromCache()
 	return true;
 }
 
+#include "PluginCache.hpp"
+
 bool PluginW::SaveToCache()
 {
 	if (!pGetPluginInfoW && !pOpenPluginW && !pOpenFilePluginW && !pSetFindListW && !pProcessEditorInputW
@@ -245,35 +247,10 @@ bool PluginW::SaveToCache()
 	GetPluginInfo(&Info);
 	SysID = Info.SysID;		// LAME!!!
 
-	kfh.SetInt(GetSettingsName(), szCache_Preopen, ((Info.Flags & PF_PREOPEN) != 0));
+	const bool preload = WritePluginMetadata(kfh, GetSettingsName(), m_strModuleID.c_str(), Info);
+	WorkFlags.Change(PIWF_PRELOADED, preload);
+	if (preload) return true;
 
-	if ((Info.Flags & PF_PRELOAD) != 0) {
-		kfh.SetInt(GetSettingsName(), szCache_Preload, 1);
-		WorkFlags.Change(PIWF_PRELOADED, TRUE);
-		return true;
-	}
-	WorkFlags.Change(PIWF_PRELOADED, FALSE);
-
-	kfh.SetString(GetSettingsName(), "ID", m_strModuleID.c_str());
-
-	for (int i = 0; i < Info.DiskMenuStringsNumber; i++) {
-		kfh.SetString(GetSettingsName(), StrPrintf(FmtDiskMenuStringD, i), Info.DiskMenuStrings[i]);
-	}
-
-	for (int i = 0; i < Info.PluginMenuStringsNumber; i++) {
-		kfh.SetString(GetSettingsName(), StrPrintf(FmtPluginMenuStringD, i),
-				Info.PluginMenuStrings[i]);
-	}
-
-	for (int i = 0; i < Info.PluginConfigStringsNumber; i++) {
-		kfh.SetString(GetSettingsName(), StrPrintf(FmtPluginConfigStringD, i),
-				Info.PluginConfigStrings[i]);
-	}
-
-	kfh.SetString(GetSettingsName(), "CommandPrefix", Info.CommandPrefix);
-	kfh.SetUInt(GetSettingsName(), "Flags", Info.Flags);
-
-	kfh.SetUInt(GetSettingsName(), szCache_SysID, SysID);
 	kfh.SetUInt(GetSettingsName(), szCache_OpenPlugin, pOpenPluginW != nullptr);
 	kfh.SetUInt(GetSettingsName(), szCache_OpenFilePlugin, pOpenFilePluginW != nullptr);
 	kfh.SetUInt(GetSettingsName(), szCache_SetFindList, pSetFindListW != nullptr);

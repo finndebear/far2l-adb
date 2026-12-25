@@ -340,6 +340,36 @@ bool CrossPlatformVideoDecoder::DecodeViaFFmpegCLI(const std::string& path, Imag
 	return true;
 }
 
+// Probe content rather than trusting the extension. The fallback decoder
+// also sees files with an unrelated name or no extension at all.
+static bool HasVideoSignature(const std::string& path)
+{
+	std::unique_ptr<FILE, decltype(&fclose)> file(fopen(path.c_str(), "rb"), fclose);
+	if (!file) return false;
+	unsigned char data[512];
+	const size_t n = fread(data, 1, sizeof(data), file.get());
+	auto tag = [&](size_t offset, const char* text) {
+		return n >= offset + 4 && !memcmp(data + offset, text, 4);
+	};
+	if (n >= 8 && (tag(4, "ftyp") || tag(4, "moov") || tag(4, "mdat") || tag(4, "wide") || tag(4, "free"))) {
+		const uint32_t size = (uint32_t(data[0]) << 24) | (uint32_t(data[1]) << 16) |
+		                      (uint32_t(data[2]) << 8) | data[3];
+		if (size <= 1 || (size >= 8 && (data[0] == 0 || tag(4, "mdat")))) return true;
+	}
+	if (tag(0, "\x1a\x45\xdf\xa3") || tag(0, "\x30\x26\xb2\x75") ||
+	    tag(0, ".RMF") || tag(0, "OggS") || (tag(0, "RIFF") && tag(8, "AVI ")) ||
+	    tag(0, "FLV\x01") ||
+	    tag(0, "\x00\x00\x01\xba") || tag(0, "\x00\x00\x01\xb3")) return true;
+	// MPEG transport streams may have a four-byte timestamp or parity bytes.
+	for (size_t stride : {188, 192, 204}) {
+		for (size_t start = 0; start + 2 * stride < n; ++start) {
+			if (data[start] == 0x47 && data[start + stride] == 0x47 && data[start + 2 * stride] == 0x47)
+				return true;
+		}
+	}
+	return false;
+}
+
 bool CrossPlatformVideoDecoder::Decode(const std::string& path, Image& out, ImageDecodeInfo& info,
                                        int maxPixelSize, const DecodeCancelFlag* cancel)
 {
@@ -350,7 +380,8 @@ bool CrossPlatformVideoDecoder::Decode(const std::string& path, Image& out, Imag
 		return true;
 	}
 #endif
-	return DecodeViaFFmpegCLI(path, out, info, maxPixelSize, budget);
+	return !budget.Expired() && HasVideoSignature(path) &&
+	       DecodeViaFFmpegCLI(path, out, info, maxPixelSize, budget);
 }
 
 } // namespace

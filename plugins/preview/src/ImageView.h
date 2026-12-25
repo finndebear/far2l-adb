@@ -21,7 +21,8 @@ class ImageView
 	const DecodeCancelFlag *_cancel{nullptr};
 
 	std::string _render_file, _tmp_file, _file_size_str;
-	std::vector<std::pair<std::string, bool> > _all_files;
+	// The panel or quick-view worker owns the list for the entire view lifetime.
+	std::vector<std::pair<std::string, bool> > &_all_files;
 	size_t _initial_file{}, _cur_file{};
 	WinportGraphicsInfo _wgi{};
 
@@ -86,6 +87,7 @@ class ImageView
 	bool PrepareImage();
 	bool ReadImage();
 	bool ReadImageInternal(int maxPixelSize);  // Internal: decode at specific size
+	bool ApplyDecodedImage(const ImageDecodeInfo& info, bool use_orientation);
 	void ApplyEXIFOrientation(int orientation);
 	void RequestResolution(double target_scale, int max_pixel_size);
 	void CancelAndJoinFullRes();                      // Cancel + join (blocks briefly)
@@ -116,7 +118,7 @@ protected:
 	void Resume() { DenoteState(); }
 
 public:
-	ImageView(size_t initial_file, const std::vector<std::pair<std::string, bool> > &all_files);
+	ImageView(size_t initial_file, std::vector<std::pair<std::string, bool> > &all_files);
 	virtual ~ImageView();
 
 	const std::string &ErrorString() const { return _err_str; }
@@ -134,11 +136,7 @@ public:
 	bool Preload(bool skip_unviewable = false);
 	bool Reload();
 	void Pause();
-	void SetFiles(size_t current_file, const std::vector<std::pair<std::string, bool>> &files);
-	bool HasFiles(size_t current_file, const std::vector<std::pair<std::string, bool>> &files) const
-	{
-		return _cur_file == current_file && _all_files == files;
-	}
+	void ResetCurrentFile(size_t current_file);
 #ifdef __APPLE__
 	bool CopyToClipboard() const;
 #endif

@@ -35,6 +35,9 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 */
 
+#include <map>
+#include <string_view>
+
 struct DizRecord
 {
 	wchar_t *DizText;
@@ -50,10 +53,12 @@ private:
 	FARString strDizFileName;
 	DizRecord *DizData;
 	int DizCount;
-	int *IndexData;
-	int IndexCount;
+	struct NameLess {
+		bool operator()(std::wstring_view a, std::wstring_view b) const;
+	};
+	// Record text is separately allocated and stays stable when DizData grows.
+	std::multimap<std::wstring_view, int, NameLess> Index;
 	bool Modified;
-	bool NeedRebuild;
 	UINT OrigCodePage;
 	char *AnsiBuf;
 	std::vector<std::wstring> ChangedNames;
@@ -62,7 +67,6 @@ private:
 	int GetDizPos(const wchar_t *Name, int *TextPos);
 	int GetDizPosEx(const wchar_t *Name, int *TextPos);
 	bool AddRecord(const wchar_t *DizText);
-	void BuildIndex();
 	bool Write(const wchar_t *Path, const wchar_t *DizName);
 
 public:

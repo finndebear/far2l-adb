@@ -176,7 +176,6 @@ check('Preview plugin operations: selection, cancellation, rename, deletion and 
 viewer = 'plugins/preview/src/ImageAtFull.cpp'
 image_view = 'plugins/preview/src/ImageView.cpp'
 setup = section(viewer, '\tbool Setup(SMALL_RECT &rc, HANDLE dlg)', '\n\tvoid DraggingMove')
-has_files = section('plugins/preview/src/ImageView.h', '\tbool HasFiles(', '\n#ifdef __APPLE__')
 preload = section(image_view, 'bool ImageView::Preload(', '\nvoid ImageView::Pause()')
 iterate_file = section(image_view, 'bool ImageView::IterateFile(', '\nstatic bool StatPreviewFile(')
 show = section(viewer, 'static EXITED_DUE ShowImageAtFullInternal(', '\nEXITED_DUE ShowImageAtFull(')
@@ -196,10 +195,10 @@ struct {
  const wchar_t *Msg(int) const { return L"Hint"; }
 } g_settings;
 struct ImageView {
- Files _all_files;
+ Files &_all_files;
  size_t _cur_file, _initial_file;
  Viewport viewport{};
- ImageView(size_t current, const Files &files) : _all_files(files), _cur_file(current), _initial_file(current) {}
+ ImageView(size_t current, Files &files) : _all_files(files), _cur_file(current), _initial_file(current) {}
  bool RefreshWGI() { ++preload_calls; return true; }
  bool PrepareImage() {
   decode_attempts.push_back(CurFile());
@@ -210,7 +209,8 @@ struct ImageView {
  SMALL_RECT GetPreferredRect(SMALL_RECT rc) const { --rc.Right; return rc; }
  bool Setup(SMALL_RECT &, void *, bool, bool) { ++setup_calls; viewport = {}; return true; }
  void Resume() { ++resume_calls; }
- void SetFiles(size_t current, const Files &files) { _initial_file = _cur_file = current; _all_files = files; viewport = {}; }
+ void Pause() {}
+ void ResetCurrentFile(size_t current) { _initial_file = _cur_file = current; viewport = {}; }
  size_t GetCurrentFileIndex() const { return _cur_file; }
  const std::string &CurFile() const { return _all_files[_cur_file].first; }
  std::string ErrorString() const { return {}; }
@@ -316,7 +316,7 @@ int main(int, char **argv)
 }
 '''
 check('Preview preserves cancellation state and skips unviewable files after deletion',
-      prefix + operation + '\n#include <array>\n' + exit_codes + view_stubs + has_files + view_dialog
+      prefix + operation + '\n#include <array>\n' + exit_codes + view_stubs + view_dialog
       + setup + view_helpers + preload + iterate_file + show + cancel_main)
 
 prefix = r'''

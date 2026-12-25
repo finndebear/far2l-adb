@@ -7,9 +7,6 @@
 #include <atomic>
 #include "../Image.h"
 
-// Hard cap: refuse to decode images larger than 64 megapixels
-static constexpr uint64_t kMaxImagePixels = 64ULL * 1024 * 1024;
-
 // EXIF orientation values (1-8)
 // See: http://sylvana.net/jpegcrop/exif_orientation.html
 enum class ExifOrientation {
@@ -50,8 +47,7 @@ public:
 	virtual bool Decode(const std::string& path, Image& out, ImageDecodeInfo& info,
 	                    int maxPixelSize = 0, const DecodeCancelFlag* cancel = nullptr) = 0;
 
-	// True only when the backend can avoid decoding the full raster when a
-	// smaller maxPixelSize is requested (ImageIO and libwebp do; stb currently does not).
+	// True when a smaller maxPixelSize saves a full-size allocation during decode.
 	virtual bool SupportsDecodeScaling(const std::string& /*path*/) const { return false; }
 
 	// Check if this decoder can handle the given file extension

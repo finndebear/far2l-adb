@@ -2423,7 +2423,7 @@ BOOL FileList::ChangeDir(const wchar_t *NewDir, BOOL IsUpdated)
 			if (!dot2Present && CurFile < ListData.Count() && !PluginsList.Empty()) {
 				PluginsListItem *Last = *PluginsList.Last();
 				if (Last) {
-					Last->Dir2CursorFile[strInfoCurDir] = ListData[CurFile]->strName;
+					Last->Dir2CursorFile.Remember(strInfoCurDir, ListData[CurFile]->strName);
 				}
 			}
 
@@ -2464,9 +2464,10 @@ BOOL FileList::ChangeDir(const wchar_t *NewDir, BOOL IsUpdated)
 				if (Last) {
 					OpenPluginInfo InfoNew;
 					CtrlObject->Plugins.GetOpenPluginInfo(hPlugin, &InfoNew);
-					auto it = Last->Dir2CursorFile.find(FARString(Info.CurDir));
-					if (it != Last->Dir2CursorFile.end())
-						Pos = FindFile(it->second);
+					if (InfoNew.CurDir) {
+						if (const auto *name = Last->Dir2CursorFile.Recall(InfoNew.CurDir))
+							Pos = FindFile(*name);
+					}
 				}
 			}
 

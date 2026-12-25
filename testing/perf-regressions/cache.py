@@ -20,7 +20,14 @@ int audit_fstat(int fd,struct stat* s){int rc=fstat(fd,s);if(!rc && pseudo)s->st
 #define sdc_fstat audit_fstat
 #define sdc_open open
 #define sdc_close close
-#define sdc_read read
+int fault=0;
+ssize_t test_read(int fd,void* p,size_t n){
+ if(fault==1){fault=0;errno=EINTR;return -1;}
+ if(fault==2){fault=3;return read(fd,p,2);}
+ if(fault==3){errno=EIO;return -1;}
+ return read(fd,p,n);
+}
+#define sdc_read test_read
 #define sdc_pread pread
 void HintFDSequentialAccess(int){}
 #define PSEUDOFILE_FULLREAD_LIMIT 0x1000000
@@ -31,6 +38,12 @@ int live=0;bool oom=false;
 void *audit_malloc(size_t n){if(oom)return nullptr;void *p=malloc(n);if(p)++live;return p;}
 int audit_align(void **p,size_t a,size_t n){if(oom)return ENOMEM;int r=posix_memalign(p,a,n);if(!r)++live;return r;}
 void audit_free(void *p){if(p)--live;free(p);}
+void *audit_realloc(void *ptr,size_t n){
+ if(oom)return nullptr;
+ bool fresh=!ptr;
+ void *p=realloc(ptr,n);if(p && fresh)++live;return p;
+}
+#define realloc audit_realloc
 #define malloc audit_malloc
 #define posix_memalign audit_align
 #define free audit_free
@@ -47,6 +60,10 @@ for(int i=0;i<5;++i){pseudo=true;assert(v.Open("small"));assert(live==1);v.SetPo
 pseudo=false;assert(v.Open("large"));UINT64 n=0;v.GetSize(n);assert(n==17*1024*1024);INT64 ptr;v.GetPointer(ptr);assert(!ptr);
 DWORD req=2;assert(v.ViewBytesAt(0,req));assert(live==1);}
 v.Close();assert(!live);pseudo=true;oom=true;assert(!v.Open("small"));assert(!v.Opened() && !live);oom=false;
+fault=1;assert(v.Open("small"));char text[4];assert(v.Read(text,4)==4 && !memcmp(text,"data",4));
+fault=2;assert(!v.Open("small") && errno==EIO && !v.Opened() && !live);
+fault=0;assert(v.Open("large") && live==1);UINT64 n;v.GetSize(n);assert(n==16777216);
+close(creat("empty",0600));assert(v.Open("empty"));v.GetSize(n);assert(n==0);
 pseudo=false;assert(v.Open("large"));assert(!v.Open("missing"));assert(!v.Opened());
 }
 assert(!live);

@@ -843,36 +843,36 @@ int ADBDevice::TransferItem(const std::string& src, const std::string& dst, bool
 
 int ADBDevice::PullItem(const std::string& devicePath, const std::string& localPath, bool recursive,
                         const AdbProgressFn& on_progress, const std::function<bool()>& abort_check,
-                        bool replace)
+                        ApprovedDestination approved)
 {
     if (abort_check && abort_check()) return ECANCELED;
     std::string target = localPath;
     struct stat previous{};
-    if (replace && lstat(target.c_str(), &previous) == 0 && S_ISDIR(previous.st_mode)) {
+    if (!approved.Matches(localPath)) return errno;
+    if (approved.exists && lstat(target.c_str(), &previous) == 0 && S_ISDIR(previous.st_mode)) {
         // adb pull treats an existing directory as a container. Keep its other entries.
         const auto start = devicePath.find_last_of('/') + 1;
         const auto name = devicePath.substr(start);
         if (!IsLocalFileName(name)) return EINVAL;
         target = ADBUtils::JoinPath(target, name);
-        // An existing nested directory may contain unrelated files. Leave it for the user
-        // to resolve via a different destination.
-        if (lstat(target.c_str(), &previous) == 0 && S_ISDIR(previous.st_mode)) return EEXIST;
+        // Approval for the container never authorizes replacing a child.
     }
-    StagedFile stage(target, replace);
+    StagedFile stage(target, target == localPath ? approved : ApprovedDestination{});
     if (!stage) return errno ? errno : EIO;
     if (int rc = TransferItem(devicePath, stage.Path(), false, recursive, on_progress, abort_check)) return rc;
     if (abort_check && abort_check()) return ECANCELED;
     struct stat st;
     if (lstat(stage.Path().c_str(), &st) != 0) return errno;
     if (recursive ? !S_ISDIR(st.st_mode) : !S_ISREG(st.st_mode)) return EIO;
+    if (target != localPath && !approved.Matches(localPath)) return errno;
     return stage.Publish() ? 0 : errno;
 }
 
 int ADBDevice::PullFile(const std::string& devicePath, const std::string& localPath,
                            const AdbProgressFn& on_progress, const std::function<bool()>& abort_check,
-                           bool replace)
+                           ApprovedDestination approved)
 {
-    return PullItem(devicePath, localPath, false, on_progress, abort_check, replace);
+    return PullItem(devicePath, localPath, false, on_progress, abort_check, approved);
 }
 
 int ADBDevice::PushFile(const std::string &localPath, const std::string &devicePath) {
@@ -885,9 +885,9 @@ int ADBDevice::PushFile(const std::string &localPath, const std::string &deviceP
 
 int ADBDevice::PullDirectory(const std::string& devicePath, const std::string& localPath,
                            const AdbProgressFn& on_progress, const std::function<bool()>& abort_check,
-                           bool replace)
+                           ApprovedDestination approved)
 {
-    return PullItem(devicePath, localPath, true, on_progress, abort_check, replace);
+    return PullItem(devicePath, localPath, true, on_progress, abort_check, approved);
 }
 
 int ADBDevice::PushDirectory(const std::string &localPath, const std::string &devicePath) {
@@ -1050,6 +1050,57 @@ int ADBDevice::RestoreRemoteBackup(const std::string& aside, const std::string& 
     return MutationResultToErrno(LastShellExitCode(), output);
 }
 
+bool ADBDevice::QueryDestinations(const std::vector<std::string>& paths, std::vector<Destination>& result)
+{
+    result.clear();
+    result.reserve(paths.size());
+    for (size_t first = 0; first < paths.size();) {
+        std::string cmd = "for p in";
+        size_t end = first;
+        while (end < paths.size() && end-first < 64 && cmd.size() < 8192)
+            cmd += " " + ADBUtils::ShellQuote(paths[end++]);
+        // One NUL-delimited answer per path. Permission and transport errors must
+        // never turn into implicit permission to create or truncate a target.
+        cmd += "; do if m=$(LC_ALL=C stat -c '%d:%i:%s:%Y:%Z' \"$p\" 2>&1); then "
+               "printf 'F%s\\000' \"$m\"; else case \"$m\" in "
+               "*': No such file or directory') printf 'M\\000';; "
+               "*) printf 'E\\000';; esac; fi; done";
+        const auto data = RunShellCommand(cmd);
+        if (LastShellExitCode() != 0) return false;
+        size_t pos = 0;
+        for (; first < end; ++first) {
+            const size_t stop = data.find('\0', pos);
+            if (stop == data.npos || stop == pos) return false;
+            Destination entry;
+            if (data[pos] == 'F') {
+                entry.version = data.substr(pos+1, stop-pos-1);
+                const char *cur = entry.version.data(), *last = cur + entry.version.size();
+                auto number = [&](auto& value, bool final = false) {
+                    auto parsed = std::from_chars(cur, last, value);
+                    if (parsed.ec != std::errc{}) return false;
+                    cur = parsed.ptr;
+                    return final ? cur == last : cur < last && *cur++ == ':';
+                };
+                uint64_t dev, ino;
+                int64_t change;
+                if (!number(dev) || !number(ino) || !number(entry.size) ||
+                    !number(entry.mtime) || !number(change, true)) return false;
+            } else if (data[pos] != 'M' || stop != pos+1) return false;
+            result.emplace_back(std::move(entry));
+            pos = stop+1;
+        }
+        if (pos != data.size()) return false;
+    }
+    return true;
+}
+
+int ADBDevice::CheckDestination(const std::string& path, const Destination& expected)
+{
+    std::vector<Destination> current;
+    if (!QueryDestinations({path}, current)) return EIO;
+    return current.front().version == expected.version ? 0 : EBUSY;
+}
+
 bool ADBDevice::FileExists(const std::string &devicePath) {
     EnsureConnection();
     if (!_connected) return false;
@@ -1096,35 +1147,36 @@ void ADBDevice::BatchDirectoryFileSizes(const std::vector<std::string>& devicePa
     // Single `find` over all roots — one shell roundtrip; %p (full path) lets us prefix-match each file back to its root.
     std::string command = "find";
     for (const auto& p : devicePaths) command += " " + ADBUtils::ShellQuote(p);
-    command += " -type f -printf '%s\\t%p\\n' 2>/dev/null";
-    std::string result = RunShellCommand(command);
-
-    // Longest-prefix first — handles the case where one input dir is nested inside another.
-    std::vector<std::string> sorted = devicePaths;
-    std::sort(sorted.begin(), sorted.end(),
-              [](const std::string& a, const std::string& b) { return a.size() > b.size(); });
-
-    size_t pos = 0;
-    while (pos < result.size()) {
-        size_t eol = result.find('\n', pos);
-        std::string line = result.substr(pos, eol == std::string::npos ? std::string::npos : eol - pos);
-        pos = (eol == std::string::npos) ? result.size() : eol + 1;
-        if (line.empty()) continue;
-        size_t tab = line.find('\t');
-        if (tab == std::string::npos) continue;
-        const std::string size_str = line.substr(0, tab);
-        std::string full_path = line.substr(tab + 1);
-        while (!full_path.empty() && full_path.back() == '\r') full_path.pop_back();
-        if (size_str.empty() || full_path.empty()) continue;
-
-        for (const auto& dir : sorted) {
-            if (full_path.size() > dir.size() + 1
-                && full_path.compare(0, dir.size(), dir) == 0
-                && full_path[dir.size()] == '/') {
-                out[dir][full_path.substr(dir.size() + 1)] =
-                    strtoull(size_str.c_str(), nullptr, 10);
+    command += " -type f -printf '%s\\t%p\\0' 2>/dev/null";
+    const std::string result = RunShellCommand(command);
+    using FileMap = std::unordered_map<std::string, uint64_t>;
+    std::unordered_map<std::string_view, FileMap*> roots;
+    for (const auto& dir : devicePaths) {
+        std::string_view root(dir);
+        while (root.size()>1 && root.back()=='/') root.remove_suffix(1);
+        roots.emplace(root, &out[dir]);
+    }
+    for (size_t pos = 0; pos < result.size();) {
+        auto end = result.find('\0', pos);
+        if (end == result.npos) break;
+        std::string_view line(result.data() + pos, end - pos);
+        pos = end + 1;
+        auto tab = line.find('\t');
+        if (tab == line.npos) continue;
+        uint64_t size = 0;
+        auto parsed = std::from_chars(line.data(), line.data()+tab, size);
+        if (parsed.ec != std::errc{} || parsed.ptr != line.data()+tab) continue;
+        const auto full = line.substr(tab+1);
+        for (auto slash = full.rfind('/'); slash != full.npos;) {
+            auto it = roots.find(full.substr(0, slash ? slash : 1));
+            if (it != roots.end()) {
+                auto relative = full.substr(slash+1);
+                while (!relative.empty() && relative.front()=='/') relative.remove_prefix(1);
+                if (!relative.empty()) (*it->second)[std::string(relative)] = size;
                 break;
             }
+            if (!slash) break;
+            slash = full.rfind('/', slash-1);
         }
     }
 }
