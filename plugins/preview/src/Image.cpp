@@ -70,6 +70,23 @@ Image::Image(int width, int height, unsigned char bytes_per_pixel)
 	Resize(width, height, bytes_per_pixel);
 }
 
+Image::Image(const Image &other) : Image(other.Width(), other.Height(), other.BytesPerPixel())
+{
+	if (Size()) Assign(other.Data(), Size());
+}
+
+void Image::AdoptRGB(Pixels pixels, int width, int height)
+{
+	if (!pixels || !pixels.get_deleter() || width <= 0 || height <= 0 ||
+	    uint64_t(width) * height > kMaxImagePixels)
+		throw std::length_error("Invalid RGB image");
+	_data = std::move(pixels);
+	_width = width;
+	_height = height;
+	_bytes_per_pixel = 3;
+	_capacity = Size();
+}
+
 void Image::MirrorH()
 {
 	for (int y = 0; y < _height; ++y) {
@@ -85,15 +102,16 @@ void Image::MirrorV()
 {
 	const size_t stride = size_t(_width) * _bytes_per_pixel;
 	for (int y = 0; y < _height / 2; ++y) {
-		auto first = _data.begin() + size_t(y) * stride;
-		auto opposite = _data.begin() + size_t(_height - 1 - y) * stride;
+		auto first = _data.get() + size_t(y) * stride;
+		auto opposite = _data.get() + size_t(_height - 1 - y) * stride;
 		std::swap_ranges(first, first + stride, opposite);
 	}
 }
 
-void Image::Swap(Image &another)
+void Image::Swap(Image &another) noexcept
 {
 	_data.swap(another._data);
+	std::swap(_capacity, another._capacity);
 	std::swap(_width, another._width);
 	std::swap(_height, another._height);
 	std::swap(_bytes_per_pixel, another._bytes_per_pixel);
@@ -101,8 +119,8 @@ void Image::Swap(Image &another)
 
 void Image::Assign(const void *data, size_t size)
 {
-	if (size > _data.size()) throw std::length_error("Image::Assign exceeds buffer");
-	memcpy(_data.data(), data, size);
+	if (size > Size()) throw std::length_error("Image::Assign exceeds buffer");
+	memcpy(_data.get(), data, size);
 }
 
 void Image::Resize(int width, int height, unsigned char bytes_per_pixel)
@@ -111,7 +129,8 @@ void Image::Resize(int width, int height, unsigned char bytes_per_pixel)
 		throw std::invalid_argument("Invalid image pixel format");
 
 	if (width <= 0 || height <= 0) {
-		std::vector<unsigned char>().swap(_data);
+		_data.reset();
+		_capacity = 0;
 		std::vector<uint8_t>().swap(_scratch_argb_src);
 		std::vector<uint8_t>().swap(_scratch_argb_dst);
 		_width = 0;
@@ -119,12 +138,19 @@ void Image::Resize(int width, int height, unsigned char bytes_per_pixel)
 		return;
 	}
 
-	if (size_t(width) > _data.max_size() / bytes_per_pixel / size_t(height))
+	if (size_t(width) > size_t(std::numeric_limits<ptrdiff_t>::max()) / bytes_per_pixel / size_t(height))
 		throw std::length_error("Image dimensions exceed buffer limit");
 	const size_t bytes_size = size_t(width) * size_t(height) * bytes_per_pixel;
 	// Keep the previous image intact on failure and stop callers before they
 	// write pixels into an empty buffer. Decoder and view boundaries handle it.
-	_data.resize(bytes_size);
+	const size_t old_size = Size();
+	if (bytes_size > _capacity) {
+		Pixels pixels(new unsigned char[bytes_size], [](void *p) { delete[] static_cast<unsigned char*>(p); });
+		if (old_size) memcpy(pixels.get(), Data(), old_size);
+		_data = std::move(pixels);
+		_capacity = bytes_size;
+	}
+	if (bytes_size > old_size) memset(_data.get() + old_size, 0, bytes_size - old_size);
 	_width = width;
 	_height = height;
 	_bytes_per_pixel = bytes_per_pixel;
@@ -194,8 +220,8 @@ void Image::Scale(Image &dst, double scale, bool native_acceleration) const
 	const int out_w = std::max(1, int(scale * _width));
 	const int out_h = std::max(1, int(scale * _height));
 	dst.Resize(out_w, out_h, _bytes_per_pixel);
-	if (_data.empty() || dst._data.empty()) {
-		std::fill(dst._data.begin(), dst._data.end(), 0);
+	if (!Size() || !dst.Size()) {
+		std::fill_n(dst._data.get(), dst.Size(), 0);
 		return;
 	}
 
@@ -208,11 +234,11 @@ void Image::Scale(Image &dst, double scale, bool native_acceleration) const
 			if (_scratch_argb_src.size() < src_argb_bytes) _scratch_argb_src.resize(src_argb_bytes);
 			if (_scratch_argb_dst.size() < dst_argb_bytes) _scratch_argb_dst.resize(dst_argb_bytes);
 
-			vImage_Buffer rgb_src = { const_cast<unsigned char*>(_data.data()), (vImagePixelCount)_height,
+			vImage_Buffer rgb_src = { const_cast<unsigned char*>(_data.get()), (vImagePixelCount)_height,
 				(vImagePixelCount)_width, (size_t)_width * 3 };
 			vImage_Buffer src_buf = { _scratch_argb_src.data(), (vImagePixelCount)_height, (vImagePixelCount)_width, (size_t)_width * 4 };
 			vImage_Buffer dst_buf = { _scratch_argb_dst.data(), (vImagePixelCount)out_h, (vImagePixelCount)out_w, (size_t)out_w * 4 };
-			vImage_Buffer rgb_dst = { dst._data.data(), (vImagePixelCount)out_h, (vImagePixelCount)out_w, (size_t)out_w * 3 };
+			vImage_Buffer rgb_dst = { dst._data.get(), (vImagePixelCount)out_h, (vImagePixelCount)out_w, (size_t)out_w * 3 };
 
 			if (vImageConvert_RGB888toARGB8888(&rgb_src, nullptr, 255, &src_buf, false, kvImageNoFlags) == kvImageNoError &&
 			    vImageScale_ARGB8888(&src_buf, &dst_buf, nullptr, kvImageHighQualityResampling) == kvImageNoError &&
@@ -222,8 +248,8 @@ void Image::Scale(Image &dst, double scale, bool native_acceleration) const
 			// Fall through to stbir on error
 		} else {
 			// 4-channel: vImage works directly (channel labels don't matter for pure scaling)
-			vImage_Buffer src_buf = { const_cast<void*>(static_cast<const void*>(_data.data())), (vImagePixelCount)_height, (vImagePixelCount)_width, (size_t)_width * 4 };
-			vImage_Buffer dst_buf = { dst._data.data(), (vImagePixelCount)out_h, (vImagePixelCount)out_w, (size_t)out_w * 4 };
+			vImage_Buffer src_buf = { const_cast<void*>(static_cast<const void*>(_data.get())), (vImagePixelCount)_height, (vImagePixelCount)_width, (size_t)_width * 4 };
+			vImage_Buffer dst_buf = { dst._data.get(), (vImagePixelCount)out_h, (vImagePixelCount)out_w, (size_t)out_w * 4 };
 			if (vImageScale_ARGB8888(&src_buf, &dst_buf, nullptr, kvImageHighQualityResampling) == kvImageNoError) {
 				return;
 			}
@@ -234,22 +260,31 @@ void Image::Scale(Image &dst, double scale, bool native_acceleration) const
 	// Cross-platform: stb_image_resize2 (SSE2/NEON SIMD, compiled in ImageDecoder_stb.cpp)
 	const stbir_pixel_layout layout = (_bytes_per_pixel == 4) ? STBIR_RGBA : STBIR_RGB;
 	if (!ResizeLinearParallel(
-		_data.data(), _width, _height, 0,
-		dst._data.data(), out_w, out_h, 0,
+		_data.get(), _width, _height, 0,
+		dst._data.get(), out_w, out_h, 0,
 		layout)) throw std::bad_alloc();
 }
 
 
+static unsigned RotationWorkerCount(uint64_t pixels, unsigned rows)
+{
+	constexpr uint64_t min_pixels = 256 * 1024;
+	const unsigned jobs = unsigned(pixels / min_pixels);
+	if (jobs < 2) return 1;
+	return std::max(1u, std::min({16u, jobs, rows, std::thread::hardware_concurrency()}));
+}
+
 void Image::RotateArbitrary(Image &dst, double angle_degrees, bool high_quality, bool native_acceleration) const
 {
-	if (_data.empty()) {
+	if (!Size()) {
 		dst.Resize(0, 0, _bytes_per_pixel);
 		return;
 	}
 
-	// Normalize angle to -180..180
-	while (angle_degrees > 180) angle_degrees -= 360;
-	while (angle_degrees < -180) angle_degrees += 360;
+	const uint64_t input_pixels = uint64_t(_width) * _height;
+	if (input_pixels > kMaxImagePixels || !std::isfinite(angle_degrees))
+		throw std::length_error("Invalid rotation dimensions");
+	angle_degrees = std::remainder(angle_degrees, 360.0);
 
 	// For 90-degree multiples, use fast path
 	if (fabs(angle_degrees) < 0.1) {
@@ -267,23 +302,38 @@ void Image::RotateArbitrary(Image &dst, double angle_degrees, bool high_quality,
 		return;
 	}
 
-#ifdef __APPLE__
-	if (native_acceleration) {
-		// Use vImage for arbitrary rotation on macOS.
-		const double angle_rad = -angle_degrees * kPi / 180.0;
-		const double cos_a = fabs(cos(angle_rad));
-		const double sin_a = fabs(sin(angle_rad));
-		const int new_width = int(_width * cos_a + _height * sin_a + 0.5);
-		const int new_height = int(_width * sin_a + _height * cos_a + 0.5);
+	const double angle_rad = -angle_degrees * kPi / 180.0;
+	const double cos_a = cos(angle_rad);
+	const double sin_a = sin(angle_rad);
+	const int new_width = int(fabs(_width * cos_a) + fabs(_height * sin_a) + 0.5);
+	const int new_height = int(fabs(_width * sin_a) + fabs(_height * cos_a) + 0.5);
+	const uint64_t pixels = uint64_t(new_width) * new_height;
+	// Reject oversized results before touching the previous frame. Count both
+	// rasters and the two extra ARGB buffers needed by vImage.
+	constexpr uint64_t budget = 512ULL * 1024 * 1024;
+	// A growing destination keeps its previous allocation alive until the
+	// new allocation succeeds. A shrunk buffer can retain its old capacity.
+	const uint64_t output_bytes = pixels * _bytes_per_pixel;
+	const uint64_t raster_bytes = uint64_t(_capacity) + dst._capacity
+		+ (output_bytes > dst._capacity ? output_bytes : 0);
+	if (pixels > kMaxImagePixels || raster_bytes > budget)
+		throw std::length_error("Rotation exceeds image budget");
 
+#ifdef __APPLE__
+	if (native_acceleration && _bytes_per_pixel == 3 && raster_bytes + (input_pixels + pixels) * 4 <= budget) {
 		const size_t src_stride = (size_t)_width * 4;
 		const size_t dst_stride = (size_t)new_width * 4;
 		const size_t src_size = src_stride * _height;
 		const size_t dst_size = dst_stride * new_height;
-		if (_scratch_argb_src.size() < src_size) _scratch_argb_src.resize(src_size);
-		if (_scratch_argb_dst.size() < dst_size) _scratch_argb_dst.resize(dst_size);
+		if (_scratch_argb_src.capacity() < src_size || _scratch_argb_dst.capacity() < dst_size ||
+		    raster_bytes + _scratch_argb_src.capacity() + _scratch_argb_dst.capacity() > budget) {
+			std::vector<uint8_t>().swap(_scratch_argb_src);
+			std::vector<uint8_t>().swap(_scratch_argb_dst);
+			_scratch_argb_src.resize(src_size);
+			_scratch_argb_dst.resize(dst_size);
+		}
 
-		vImage_Buffer rgb_src = { const_cast<unsigned char*>(_data.data()), (vImagePixelCount)_height,
+		vImage_Buffer rgb_src = { const_cast<unsigned char*>(_data.get()), (vImagePixelCount)_height,
 			(vImagePixelCount)_width, (size_t)_width * 3 };
 		vImage_Buffer src_buf = { _scratch_argb_src.data(), (vImagePixelCount)_height,
 			(vImagePixelCount)_width, src_stride };
@@ -317,14 +367,9 @@ void Image::RotateArbitrary(Image &dst, double angle_degrees, bool high_quality,
 		}
 	}
 #endif
-	// High-performance cross-platform fallback
-	const double angle_rad = -angle_degrees * kPi / 180.0;
-	const double cos_a = cos(angle_rad);
-	const double sin_a = sin(angle_rad);
-
-	const int new_width = int(fabs(_width * cos_a) + fabs(_height * sin_a) + 0.5);
-	const int new_height = int(fabs(_width * sin_a) + fabs(_height * cos_a) + 0.5);
-
+	// Software rotation does not need scratch retained by a previous frame.
+	std::vector<uint8_t>().swap(_scratch_argb_src);
+	std::vector<uint8_t>().swap(_scratch_argb_dst);
 	dst.Resize(new_width, new_height, _bytes_per_pixel);
 	memset(dst.Data(), 0, dst.Size()); // Black background
 
@@ -373,10 +418,8 @@ void Image::RotateArbitrary(Image &dst, double angle_degrees, bool high_quality,
 		}
 	};
 
-	const int hw_cpu_count = int(std::thread::hardware_concurrency());
-	const int use_cpu_count = (hw_cpu_count > 0) ? std::min(16, hw_cpu_count) : 1;
-
-	if (use_cpu_count > 1 && new_height > 16) {
+	const int use_cpu_count = RotationWorkerCount(pixels, new_height);
+	if (use_cpu_count > 1) {
 		std::vector<std::thread> threads;
 		int y_start = 0;
 		int chunk = new_height / use_cpu_count;

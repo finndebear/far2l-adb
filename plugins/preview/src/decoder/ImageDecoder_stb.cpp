@@ -66,18 +66,17 @@ public:
 		}
 
 		// Load the image. stb_image can convert to RGB (3 channels) automatically.
-		struct StbImageFree { void operator()(unsigned char* p) const { if (p) stbi_image_free(p); } };
-		std::unique_ptr<unsigned char, StbImageFree> data(stbi_load(path.c_str(), &width, &height, &channels, 3));
-		if (!data) return false;
-		if (DecodeCancelled(cancel)) return false;
+		Image::Pixels data(stbi_load(path.c_str(), &width, &height, &channels, 3), stbi_image_free);
+		if (!data || DecodeCancelled(cancel) || width != info.sourceWidth || height != info.sourceHeight)
+			return false;
 
-		out.Resize(targetWidth, targetHeight, 3);
-		if (targetWidth != width || targetHeight != height) {
-			stbir_resize_uint8_linear(data.get(), width, height, 0,
-			                          (unsigned char*)out.Data(), targetWidth, targetHeight, 0,
-			                          STBIR_RGB);
+		if (targetWidth == width && targetHeight == height) {
+			out.AdoptRGB(std::move(data), width, height);
 		} else {
-			memcpy(out.Data(), data.get(), (size_t)width * height * 3);
+			out.Resize(targetWidth, targetHeight, 3);
+			if (!stbir_resize_uint8_linear(data.get(), width, height, 0,
+			                              static_cast<unsigned char*>(out.Data()), targetWidth, targetHeight, 0,
+			                              STBIR_RGB)) return false;
 		}
 
 		info.fullResolution = (out.Width() == info.sourceWidth && out.Height() == info.sourceHeight);

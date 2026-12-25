@@ -17,6 +17,8 @@ class TiffImageDecoder : public ImageDecoder {
 public:
 	const char* Name() const override { return "libtiff"; }
 
+	bool SupportsDecodeScaling(const std::string&) const override { return true; }
+
 	bool CanHandle(const char* ext) const override
 	{
 		if (!ext) return false;
@@ -64,33 +66,26 @@ public:
 		tif.reset(); // close file handle as soon as read completes
 		if (DecodeCancelled(cancel)) return false;
 
-		// libtiff's uint32 raster byte order is platform-dependent.  Convert via
-		// TIFFGet* before resizing; treating the RGBA raster as packed RGB was
-		// both channel-incorrect and used the wrong four-byte pixel stride.
-		Image rgb((int)image_width, (int)image_height, 3);
+		// Pack RGB into the same allocation for thumbnails. Read the entire
+		// native-endian word before writing the three overlapping bytes.
+		const bool thumbnail = targetWidth != (int)image_width || targetHeight != (int)image_height;
+		out.Resize(targetWidth, targetHeight, 3);
+		auto* rgb = thumbnail ? reinterpret_cast<uint8_t*>(rgba_buf.data()) : static_cast<uint8_t*>(out.Data());
 		for (uint32_t y = 0; y < image_height; ++y) {
-			uint8_t* dst_row = static_cast<uint8_t*>(rgb.Data()) + (size_t)y * image_width * 3;
-			const uint32_t* src_row = rgba_buf.data() + (size_t)y * image_width;
-			for (uint32_t x = 0; x < image_width; ++x) {
-				dst_row[x * 3 + 0] = TIFFGetR(src_row[x]);
-				dst_row[x * 3 + 1] = TIFFGetG(src_row[x]);
-				dst_row[x * 3 + 2] = TIFFGetB(src_row[x]);
-			}
 			if (DecodeCancelled(cancel)) return false;
-		}
-		rgba_buf.clear();
-		rgba_buf.shrink_to_fit();
-
-		if (targetWidth != (int)image_width || targetHeight != (int)image_height) {
-			out.Resize(targetWidth, targetHeight, 3);
-			if (!stbir_resize_uint8_linear(
-				static_cast<const uint8_t*>(rgb.Data()), (int)image_width, (int)image_height, 0,
-				static_cast<uint8_t*>(out.Data()), targetWidth, targetHeight, 0, STBIR_RGB)) {
-				return false;
+			const size_t offset = size_t(y) * image_width;
+			for (uint32_t x = 0; x < image_width; ++x) {
+				const uint32_t pixel = rgba_buf[offset + x];
+				uint8_t* dst = rgb + (offset + x) * 3;
+				dst[0] = TIFFGetR(pixel);
+				dst[1] = TIFFGetG(pixel);
+				dst[2] = TIFFGetB(pixel);
 			}
-		} else {
-			out = std::move(rgb);
 		}
+
+		if (thumbnail && !stbir_resize_uint8_linear(rgb, image_width, image_height, 0,
+			static_cast<uint8_t*>(out.Data()), targetWidth, targetHeight, 0, STBIR_RGB)) return false;
+		if (DecodeCancelled(cancel)) return false;
 		info.fullResolution = (out.Width() == info.sourceWidth && out.Height() == info.sourceHeight);
 		return true;
 	}

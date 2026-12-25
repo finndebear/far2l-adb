@@ -2,10 +2,18 @@
 #include <vector>
 #include <cassert>
 #include <cstdint>
+#include <memory>
+
+inline constexpr uint64_t kMaxImagePixels = 64ULL * 1024 * 1024;
 
 class Image
 {
-	std::vector<unsigned char> _data;
+public:
+	using Pixels = std::unique_ptr<unsigned char[], void (*)(void*)>;
+
+private:
+	Pixels _data{nullptr, nullptr};
+	size_t _capacity{};
 	int _width{}, _height{};
 	unsigned char _bytes_per_pixel{3};
 
@@ -16,15 +24,20 @@ class Image
 public:
 	Image(int width = 0, int height = 0, unsigned char bytes_per_pixel = 3);
 
-	void Swap(Image &another);
+	Image(const Image &other);
+	Image(Image &&other) noexcept { Swap(other); }
+	Image &operator=(Image other) noexcept { Swap(other); return *this; }
+
+	void Swap(Image &another) noexcept;
+	void AdoptRGB(Pixels pixels, int width, int height);
 
 	unsigned char BytesPerPixel() const { return _bytes_per_pixel; }
 	const int Width() const { return _width; }
 	const int Height() const { return _height; }
 
-	const void *Data(size_t offset = 0) const { return (char *)_data.data() + offset; }
-	void *Data(size_t offset = 0) { return (char *)_data.data() + offset; }
-	size_t Size() const { return _data.size(); }
+	const void *Data(size_t offset = 0) const { return (char *)_data.get() + offset; }
+	void *Data(size_t offset = 0) { return (char *)_data.get() + offset; }
+	size_t Size() const { return size_t(_width) * _height * _bytes_per_pixel; }
 
 	void Resize(int width = 0, int height = 0, unsigned char bytes_per_pixel = 3);
 	void Assign(const void *data, size_t size);
@@ -45,19 +58,19 @@ public:
 	inline unsigned char *Ptr(int x, int y, unsigned char channel = 0)
 	{
 		size_t off = Offset(x, y, channel);
-		if (off >= _data.size()) {
+		if (off >= Size()) {
 			assert(false && "Image::Ptr out of bounds");
-			return _data.data(); // safe fallback: first pixel, avoids UB in Release
+			return _data.get(); // safe fallback: first pixel, avoids UB in Release
 		}
-		return _data.data() + off;
+		return _data.get() + off;
 	}
 	inline const unsigned char *Ptr(int x, int y, unsigned char channel = 0) const
 	{
 		size_t off = Offset(x, y, channel);
-		if (off >= _data.size()) {
+		if (off >= Size()) {
 			assert(false && "Image::Ptr out of bounds");
-			return _data.data(); // safe fallback: first pixel, avoids UB in Release
+			return _data.get(); // safe fallback: first pixel, avoids UB in Release
 		}
-		return _data.data() + off;
+		return _data.get() + off;
 	}
 };
