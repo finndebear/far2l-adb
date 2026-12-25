@@ -85,7 +85,7 @@ Settings g_settings;
 
 int main(int argc, char** argv)
 {
-    assert(argc == 4); // PNG, HEIC/AVIF, video fixtures
+    assert(argc == 7); // PNG, HEIC/AVIF, video fixtures
     Image image;
     ImageDecodeInfo info;
     HeifImageDecoder heif;
@@ -112,6 +112,13 @@ int main(int argc, char** argv)
     assert(openLibraries == 0);
 
     CrossPlatformVideoDecoder video;
+    FallbackImageDecoder fallback({std::make_shared<CrossPlatformVideoDecoder>(), stb.front()});
+    ffmpegAttempts = 0;
+    assert(!fallback.Decode(argv[4], image, info, 64, nullptr));
+    assert(fallback.Decode(argv[5], image, info, 64, nullptr));
+    assert(ffmpegAttempts == 0);
+    assert(fallback.Decode(argv[6], image, info, 64, nullptr) && ffmpegAttempts > 0);
+    puts("Text skipped, misnamed PNG and MP4 decoded: passed");
     hideFFmpeg = true;
     assert(!video.Decode(argv[3], image, info, 64, nullptr));
     hideFFmpeg = false;
