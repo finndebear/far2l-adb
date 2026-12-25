@@ -3,6 +3,7 @@
 #include "lng.h"
 #include "farplug-wide.h"
 #include <utils.h>
+#include <DeleteDialogLoop.h>
 #include <algorithm>
 #include <chrono>
 #include <sstream>
@@ -757,17 +758,9 @@ DeleteProgressDialog::DeleteProgressDialog(ProgressState& state)
 }
 
 void DeleteProgressDialog::Show() {
-    while (!_state.finished) {
-        _finished = false;
-        // box.X2=46, EW=44 (min_x=3, no buttons at X1=0), extra_width=6 → W=50=46+4.
-        BaseDialog::Show(L"ADBProgress", 6, 2, FDLG_REGULARIDLE);
-        if (_finished) break;
-        if (_state.IsAborting()) break;
-        if (ShowAbortConfirmation()) {
-            _state.SetAborting();
-            break;
-        }
-    }
+    RunDeleteDialog(_state, _finished,
+        [&] { BaseDialog::Show(L"ADBProgress", 6, 2, FDLG_REGULARIDLE); },
+        [&] { return ShowAbortConfirmation(); });
 }
 
 bool DeleteProgressDialog::ShowAbortConfirmation() {
@@ -777,22 +770,9 @@ bool DeleteProgressDialog::ShowAbortConfirmation() {
 }
 
 LONG_PTR DeleteProgressDialog::DlgProc(int msg, int param1, LONG_PTR param2) {
-    if (msg == DN_ENTERIDLE) {
-        if (_state.finished) {
-            if (!_finished) {
-                _finished = true;
-                Close();
-            }
-        } else {
-            UpdateDialog();
-        }
-    } else if (msg == DM_KEY && param2 == 0x1b) {
-        if (ShowAbortConfirmation()) {
-            _state.SetAborting();
-            Close();
-        }
+    if (HandleDeleteDialogEvent(_state, _finished, msg == DN_ENTERIDLE, msg == DM_KEY && param2 == 0x1b,
+            [&] { return ShowAbortConfirmation(); }, [&] { UpdateDialog(); }, [&] { Close(); }))
         return TRUE;
-    }
     return BaseDialog::DlgProc(msg, param1, param2);
 }
 
