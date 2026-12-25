@@ -28,3 +28,42 @@ int main(int argc, char **argv) {
     assert(access("src", F_OK) != 0 && errno == ENOENT);
 }
 ''')
+
+# Model an unchanged parent stat, e.g. two writes in the same filesystem tick.
+check('New children stop a move even when directory metadata is unchanged', r'''
+#include <cassert>
+#include <filesystem>
+#include <fstream>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <utils.h>
+static struct stat original{};
+static bool hide_change = false;
+static int model_stat(const char *path, struct stat *info) {
+    int result = ::lstat(path, info);
+    if (!result && S_ISDIR(info->st_mode)) {
+        if (hide_change) {
+            info->st_size = original.st_size;
+            info->st_mtim = original.st_mtim;
+            info->st_ctim = original.st_ctim;
+        } else original = *info;
+    }
+    return result;
+}
+#define lstat model_stat
+#include "LocalMoveSource.h"
+#undef lstat
+int main(int, char **argv) {
+    assert(!chdir(argv[1]));
+    assert(!mkdir("src", 0700));
+    std::ofstream("src/sent") << "sent";
+    LocalMoveSource source;
+    assert(!source.Capture("src"));
+    hide_change = true;
+    std::ofstream("src/late") << "late";
+    assert(source.RemoveTransferred() == EBUSY);
+    assert(!access("src/late", F_OK) && !access("src/sent", F_OK));
+    hide_change = false;
+    assert(!source.Capture("src") && !source.RemoveTransferred());
+}
+''')
