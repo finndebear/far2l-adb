@@ -3,6 +3,20 @@
 #include <string>
 #include <string_view>
 #include <sys/types.h>
+#include <sys/stat.h>
+
+// An empty approval authorizes creation only. Capture identity before asking
+// the user, not when a queued transfer eventually starts.
+struct ApprovedDestination
+{
+	dev_t device{};
+	ino_t inode{};
+	bool exists = false;
+
+	ApprovedDestination() = default;
+	explicit ApprovedDestination(const struct stat &s) : device(s.st_dev), inode(s.st_ino), exists(true) {}
+	bool Matches(const std::string &path) const;
+};
 
 // Stage a complete local result on the same filesystem as its destination.
 class StagedFile
@@ -10,13 +24,11 @@ class StagedFile
 	std::string _directory;
 	std::string _path;
 	std::string _destination;
-	dev_t _previous_device{};
-	ino_t _previous_inode{};
-	bool _replace = false;
+	ApprovedDestination _approved;
 	bool _keep_backup = false;
 
 public:
-	explicit StagedFile(const std::string &destination, bool replace = false);
+	explicit StagedFile(const std::string &destination, ApprovedDestination approved = {});
 	~StagedFile();
 	StagedFile(const StagedFile &) = delete;
 	StagedFile &operator=(const StagedFile &) = delete;
@@ -29,3 +41,4 @@ public:
 
 bool IsLocalFileName(std::string_view name);
 bool WriteFileAtomically(const std::string &path, std::string_view content, bool replace);
+bool WriteFileAtomically(const std::string &path, std::string_view content, ApprovedDestination approved);

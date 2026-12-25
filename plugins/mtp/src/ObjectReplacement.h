@@ -1,5 +1,6 @@
 #pragma once
 #include "Types.h"
+#include <exception>
 
 // Keep an existing destination recoverable until the whole replacement succeeds,
 // including host fallback transfers. Backends identify objects by stable handles.
@@ -11,25 +12,29 @@ proto::Status ReplaceMtpObject(Backend& backend, const proto::ObjectEntry* exist
     const proto::ObjectEntry original = *existing;
     auto saved = backend.Rename(original.handle, aside);
     if (!saved.ok) return saved;
-    auto restore = [&]() {
-        auto result = backend.Rename(original.handle, original.name);
-        if (!result.ok) {
-            return proto::Status::Failure(proto::ErrorCode::Io,
-                result.message + "; original destination retained as " + aside);
+    auto rollback = [&](const proto::Status& failure) {
+        std::string reason;
+        try {
+            auto restored = backend.Rename(original.handle, original.name);
+            if (restored.ok) return failure;
+            reason = restored.message;
+        } catch (const std::exception& e) {
+            reason = e.what();
+        } catch (...) {
+            reason = "unknown restore error";
         }
-        return proto::OkStatus();
+        return proto::Status::Failure(proto::ErrorCode::Io,
+            failure.message + "; restore failed: " + reason + "; original destination retained as " + aside);
     };
     proto::Status result;
     try {
         result = action();
+    } catch (const std::exception& e) {
+        return rollback(proto::Status::Failure(proto::ErrorCode::Io, e.what()));
     } catch (...) {
-        restore();
-        throw;
+        return rollback(proto::Status::Failure(proto::ErrorCode::Io, "unknown transfer exception"));
     }
-    if (!result.ok) {
-        auto restored = restore();
-        return restored.ok ? result : restored;
-    }
+    if (!result.ok) return rollback(result);
     auto cleanup = backend.Delete(original.handle, /*recursive=*/true);
     if (!cleanup.ok) {
         return proto::Status::Failure(cleanup.code,
@@ -72,6 +77,7 @@ proto::Status MoveMtpObjectAs(Backend& backend, const proto::ObjectEntry& src,
     }
     auto renamed = backend.Rename(src.handle, name);
     if (!renamed.ok) return renamed;
+    if (storage == src.storage_id && parent == src.parent) return renamed;
     auto moved = backend.MoveObject(src.handle, storage, parent);
     if (!moved.ok) {
         auto restored = backend.Rename(src.handle, src.name);
