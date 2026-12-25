@@ -7,6 +7,7 @@ from common import check, section
 
 backup = section('plugins/memo/src/memo.cpp', 'static bool ReadTextFile(', 'static bool UpdateGlobalMacro(')
 save = section('plugins/memo/src/memo.cpp', 'static bool SaveFile(', 'static std::wstring NormalizeMemoContent(')
+save_as = section('plugins/memo/src/memo.cpp', 'static void SaveAs(', 'SHAREDSYMBOL int WINAPI ConfigureW(')
 switch = section('plugins/memo/src/memo.cpp', 'static void SwitchToMemo(', '// Expand a leading')
 close = section('plugins/memo/src/memo.cpp', '  if (Msg == DN_CLOSE)', '  return g_far.DefDlgProc')
 check('Memo preserves disk and editor text after a short write', r'''
@@ -22,8 +23,23 @@ using LONG_PTR = long;
 struct FarDialogItem { bool DefaultButton; };
 enum { DM_SETTEXTPTR, DM_GETDLGITEMSHORT, DM_SETDLGITEMSHORT, DM_REDRAW, DM_SETFOCUS };
 enum { MEMO_COUNT = 2, DI_MEMO = 3, DI_BTN1, DN_CLOSE, FALSE = 0 };
+enum { MAX_PATH = 256, MSaveMemo, MPath, MReplaceFile, FIB_NONE, FMSG_WARNING, FMSG_MB_YESNO };
+int MemoDisplayNum(int index) { return index+1; }
+const wchar_t *GetMsg(int) { return L"text"; }
+std::string ExpandTilde(const std::string& path) { return path; }
 struct Far {
-    int writes = 0;
+    int writes = 0, ModuleNumber = 0, confirmations = 0;
+    bool InputBox(const wchar_t*,const wchar_t*,const wchar_t*,const wchar_t*,wchar_t* path,int,void*,int) {
+        wcscpy(path,L"memo.txt");
+        return true;
+    }
+    int Message(int,int,void*,const wchar_t**,size_t,int) {
+        if (++confirmations == 1) {
+            assert(!rename("memo.txt", "old"));
+            std::ofstream("memo.txt") << "replacement";
+        }
+        return 0;
+    }
     int SendDlgMessage(HANDLE, int msg, int, LONG_PTR) {
         if (msg == DM_SETTEXTPTR) ++writes;
         return 0;
@@ -49,12 +65,18 @@ static std::string ReadMemo() {
     std::ifstream file("memo.txt");
     return {std::istreambuf_iterator<char>(file), {}};
 }
-''' + backup + save + switch + 'int Close(HANDLE hDlg, int Msg) {\n' + close + r'''
+''' + backup + save + save_as + switch + 'int Close(HANDLE hDlg, int Msg) {\n' + close + r'''
     return 1;
 }
 int main(int argc, char** argv) {
     assert(argc == 2 && chdir(argv[1]) == 0);
     assert(SaveFile(0, g_loadedContent));
+    SaveAs(0);
+    assert(save_errors == 1 && g_far.confirmations == 1 && ReadMemo() == "replacement");
+    SaveAs(0);
+    assert(save_errors == 1 && g_far.confirmations == 2 && ReadMemo() == std::string(4096, 'x'));
+    save_errors = 0;
+    assert(!rename("old", "memo.txt"));
     std::ofstream("macros.ini") << std::string(4096, 'b');
     signal(SIGXFSZ, SIG_IGN);
     struct rlimit old{}, limited{};

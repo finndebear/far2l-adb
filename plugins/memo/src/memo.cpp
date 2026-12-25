@@ -356,7 +356,8 @@ static void SaveAs(HANDLE hDlg) {
     if (g_far.Message(g_far.ModuleNumber, FMSG_WARNING | FMSG_MB_YESNO,
           nullptr, items, sizeof(items) / sizeof(items[0]), 0) != 0) return;
   }
-  if (!WriteFileAtomically(mbPath, Wide2MB(content.c_str()), replace))
+  const auto approved = replace ? ApprovedDestination(info) : ApprovedDestination{};
+  if (!WriteFileAtomically(mbPath, Wide2MB(content.c_str()), approved))
     ShowSaveError(path, errno ? errno : EIO);
 }
 
