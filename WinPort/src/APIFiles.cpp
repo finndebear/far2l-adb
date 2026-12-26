@@ -771,7 +771,7 @@ extern "C"
 			_mask = mask;
 			if (_root.size() > 1 && _root.back() == GOOD_SLASH)
 				_root.resize(_root.size()-1);
-			_d = os_call_pv<DIR>(sdc_opendir, _root.c_str());
+			_d.reset(os_call_pv<DIR>(sdc_opendir, _root.c_str()));
 			if (!_d) {
 				ErrnoSaver saved;
 				fprintf(stderr, "opendir failed on %s\n", _root.c_str());
@@ -786,7 +786,7 @@ extern "C"
 					&& _root == failDirectory;
 #endif
 #ifdef WINPORT_HAVE_DIRFD_FSTATAT
-			_dirfd = Sudo::LocalDirFd(_d);
+			_dirfd = Sudo::LocalDirFd(_d.get());
 #endif
 #ifdef WINPORT_HAVE_GETATTRLISTBULK
 			if (_dirfd >= 0 && (_flags & FIND_FILE_FLAG_ALLOW_UNORDERED) != 0
@@ -800,14 +800,9 @@ extern "C"
 #endif
 		}
 
-		~UnixFindFile()
-		{
-			if (_d) os_call_int(sdc_closedir, _d);
-		}
-
 		bool IsOpened() const
 		{
-			return (_d != NULL);
+			return _d != nullptr;
 		}
 
 		bool Next(LPWIN32_FIND_DATAW data)
@@ -855,7 +850,7 @@ extern "C"
 					return false;
 
 				errno = 0;
-				de = os_call_pv<struct dirent>(_dirfd >= 0 ? readdir : sdc_readdir, _d);
+				de = os_call_pv<struct dirent>(_dirfd >= 0 ? readdir : sdc_readdir, _d.get());
 				if (!de)
 					return false;
 
@@ -997,7 +992,11 @@ extern "C"
 			return MatchWildcard(name, _mask.c_str());
 		}
 
-		DIR *_d = nullptr;
+		struct CloseDirectory
+		{
+			void operator()(DIR *dir) const { os_call_int(sdc_closedir, dir); }
+		};
+		std::unique_ptr<DIR, CloseDirectory> _d;
 		int _dirfd = -1; // borrowed from a proven local stream
 #ifdef TESTING
 		bool _testFailLater = false;

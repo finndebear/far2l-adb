@@ -24,7 +24,6 @@ public:
 		std::string Name;
 		uint64_t Device, Inode, Size;
 		mode_t Mode;
-		timespec ModificationTime;
 		bool CopyMode, RestoreMode;
 	};
 

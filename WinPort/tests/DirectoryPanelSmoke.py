@@ -147,6 +147,31 @@ def check_move_through_parent(executable, root):
         terminal.close()
 
 
+def check_move_destination(executable, root, suffix):
+    source, target = root / "source", root / "target"
+    item = source / "workload"
+    item.mkdir(parents=True)
+    (item / "child").write_text("payload")
+    target.mkdir()
+    destination = target / "new"
+    options = ("-set:Language.Main=English", "-set:System.HowCopySymlink=0", "-set:Descriptions.UpdateMode=0")
+    terminal = Terminal(executable, root / "profile", source, target, None, options)
+    try:
+        terminal.select_first()
+        terminal.send(b"\x1b[17~")
+        terminal.wait_for(b"Rename/Move")
+        previous_reads = terminal.panel_reads(source)
+        # pathlib would strip the terminal slash or dot.
+        terminal.send(b"\x19" + os.fsencode(destination) + suffix + b"\r")
+        terminal.wait_panel_refresh(source, previous_reads)
+        moved = destination / item.name if suffix else destination
+        if item.exists() or (moved / "child").read_text() != "payload":
+            raise RuntimeError(f"F6 used the wrong destination for new{suffix.decode()}")
+        print(f"F6 moved to {moved.relative_to(target)} for new{suffix.decode()}")
+    finally:
+        terminal.close()
+
+
 def check_copy_through_parent(executable, root, missing=False):
     source = root / "source"
     item = source / "workload"
@@ -211,6 +236,14 @@ def check_file_move(executable, root, target, replace, write_only=False, bad_pre
         destination.chmod(0o644)
     elif write_only:
         destination.chmod(0o200)
+        try:
+            with destination.open("rb"):
+                pass
+        except PermissionError:
+            pass
+        else:
+            print("SKIP write-only resume: this process can read a mode-0200 file")
+            return
     elif bad_prefix or replace in ("before-write", "fifo"):
         destination.chmod(0o444)
     options = ("-set:Language.Main=English", "-set:System.HowCopySymlink=0", "-set:System.UseCOW=0",
@@ -380,6 +413,8 @@ def main():
         root = pathlib.Path(directory).resolve()
         check_copy_preflight(executable, root / "preflight")
         check_move_through_parent(executable, root / "parent-move")
+        for index, suffix in enumerate((b"/.", b"/", b"")):
+            check_move_destination(executable, root / f"move-destination-{index}", suffix)
         check_copy_through_parent(executable, root / "parent-copy")
         check_copy_through_parent(executable, root / "parent-copy-missing", missing=True)
         same_volume = root / "same-volume"

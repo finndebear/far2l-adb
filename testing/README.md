@@ -21,7 +21,9 @@ To compare opening a directory in far2l, pass two binaries built with the same o
 python3 WinPort/tests/BenchmarkDirectoryOpen.py /path/to/baseline/far2l /path/to/candidate/far2l
 ```
 
-Use `--entries` and `--dirs-percent` to change the listing. In a testing build, `--candidate-mode posix` forces the candidate to use `readdir` with `fstatat`. Use `--candidate-mode bulk-fail-first` to exercise fallback from the initial Darwin batch. The benchmark uses Python 3 and a Unix PTY.
+Use `--entries` and `--dirs-percent` to change the listing. The benchmark uses Python 3 and a Unix PTY. With `--phase-report`, the candidate must emit panel timings for every opening. A baseline without the profiler reports `"phases": []`.
+
+The `modes` field shows the requested settings. With `-DTESTING=YES`, `--candidate-mode posix` bypasses the Darwin bulk reader. The `readdir` path uses `fstatat` only on supported builds with a local directory descriptor. `--candidate-mode bulk-fail-first` exercises first-batch fallback only on macOS with `getattrlistbulk` support and an eligible unordered panel scan. Linux ignores both Darwin controls.
 
 ## File operations
 

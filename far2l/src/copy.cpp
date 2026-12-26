@@ -1127,6 +1127,13 @@ static const wchar_t *LastParentComponent(const wchar_t *path)
 	return last;
 }
 
+static bool IsDirectoryDestination(const wchar_t *path)
+{
+	const size_t length = StrLength(path);
+	return (length && IsSlash(path[length - 1]))
+			|| (length >= 2 && path[length - 1] == L'.' && IsSlash(path[length - 2]));
+}
+
 ShellCopy::ShellCopy()
 	:
 	RPT(RP_EXACTCOPY)
@@ -1809,10 +1816,8 @@ void ShellCopy::Start(const std::shared_ptr<ShellCopy> &self, Panel *SrcPanel,
 				} else {
 					ConvertNameToFull(destination, fullDestination);
 				}
-				// A trailing slash requests moving/copying into a directory.
-				// Full-path normalization removes it, so preserve that intent.
-				const size_t destinationLength = StrLength(destination);
-				if (IsSlash(destination[destinationLength - 1]))
+				// Normalization strips a final slash or "/." requesting a directory.
+				if (IsDirectoryDestination(destination))
 					AddEndSlash(fullDestination);
 				OperationDestinations.emplace_back(fullDestination);
 			} else {
@@ -2405,7 +2410,7 @@ std::optional<COPY_CODES> ShellCopy::TryRenameDirectory(const wchar_t *destinati
 		target+= PointToName(source);
 		if (CmpNames(source, target))
 			return {};
-	} else if (errno != ENOENT || IsSlash(destination[wcslen(destination) - 1])) {
+	} else if (errno != ENOENT || IsDirectoryDestination(destination)) {
 		// The existing path resolves unusual destinations and creates parents.
 		return {};
 	}
@@ -2675,12 +2680,10 @@ COPY_CODES ShellCopy::CopyFileTree(const wchar_t *Dest)
 		if ((batchDirectory != directory || jobs.size() == SmallFileCopy::BatchLimit) && !flushSmallCopies())
 			return COPY_CANCEL;
 		batchDirectory = directory;
-		timespec mtime{};
-		WINPORT(FileTime_Win32ToUnix)(&data.ftLastWriteTime, &mtime);
 		const bool restoreMode = Flags.COPYACCESSMODE && (!(data.dwUnixMode & S_IWUSR)
 				|| (g_umask & data.dwUnixMode) != 0);
 		jobs.push_back({source.GetMB(), name, data.UnixDevice, data.UnixNode, data.nFileSize,
-				static_cast<mode_t>(data.dwUnixMode), mtime, Flags.COPYACCESSMODE, restoreMode});
+				static_cast<mode_t>(data.dwUnixMode), Flags.COPYACCESSMODE, restoreMode});
 		pending.push_back({source, destination, data, keepPathPos, topLevel});
 		return COPY_SUCCESS;
 	};
