@@ -183,3 +183,77 @@ int main(){
     }
 }
 ''')
+
+check('MTP only-newer decisions for batch and in-folder rename', r'''
+#include "plugins/mtp/src/Types.h"
+#include <cassert>
+#include <functional>
+#include <cstring>
+#include <ctime>
+using namespace proto;
+struct LIBMTP_file_t {
+    unsigned item_id{},storage_id{},parent_id{},filetype{},filesize{};
+    const char* filename{};
+    time_t modificationdate{};
+};
+bool IsFolder(unsigned){return false;}
+''' + section(backend, 'ObjectEntry FromMtpFile(', 'struct ProgressCtx') + r'''
+class OverwriteDialog {
+public:
+'''
+    + section('plugins/mtp/src/MTPDialogs.h', '    enum Result { OVERWRITE', 'protected:') + r'''
+};
+using D=OverwriteDialog;
+D::Result answer;
+int asks;
+D::OverwriteDialog(const std::wstring&,uint64_t,int64_t,uint64_t,int64_t,ViewFn,ViewFn){}
+D::Result D::Ask(){++asks;return answer;}
+''' + section('plugins/mtp/src/MTPDialogs.cpp','OverwriteDialog::Decision OverwriteDialog::AskSticky(', 'ProgressDialog::ProgressDialog(')
+    + section(backend,'time_t ParsePTPTime(', '// Samsung quirk:') + r'''
+struct DestinationIndex{
+    DestinationIndex(int,bool){}
+    std::string FindFreeName(std::string name){return name+".1";}
+};
+struct {bool StorageIsCaseInsensitive(int){return false;}} backend, *_backend=&backend;
+std::wstring StrMB2Wide(std::string){return L"x";}
+#define WINPORT(name) [](int){assert(false);}
+bool renameDecision(int64_t src_mt,int64_t dst,bool& replace,std::string& new_name){
+    int src_show=1,dst_show=1,dst_storage=1;
+    struct {int value;} kids{};
+    struct {int64_t mtime_epoch;} k{dst};
+    do {
+''' + section(plugin,'                bool overwrite_all = false, skip_all = false, newer_all = false, rename_all = false;\n                const auto choice = OverwriteDialog::AskSticky(StrMB2Wide(new_name)', '                // Aside-rename overwrite:') + r'''
+        replace=true;
+    } while(false);
+    return true;
+}
+int main(){
+    LIBMTP_file_t f{};
+    for(int t : {-1,0,1}){
+        f.modificationdate=t;
+        assert(FromMtpFile(&f).mtime_epoch==(t>0?1:0));
+    }
+    const int64_t invalid=ParsePTPTime("20250229T120000");
+    assert(invalid==0);
+    for(auto option:{D::ONLY_NEWER,D::ONLY_NEWER_ALL,D::OVERWRITE,D::SKIP,D::CANCEL,D::RENAME}){
+        answer=option;
+        for(int64_t src=-1;src<=2;++src)for(int64_t dst=-1;dst<=2;++dst){
+            bool ow=false,skip=false,newer=false,rename=false;
+            const bool replace=option==D::OVERWRITE ||
+                ((option==D::ONLY_NEWER || option==D::ONLY_NEWER_ALL) && src>0 && dst>0 && src>dst);
+            const auto result=D::AskSticky(L"x",1,src,1,dst,ow,skip,newer,rename);
+            assert((result==D::D_OVERWRITE)==replace);
+            assert(newer==(option==D::ONLY_NEWER_ALL));
+            if(newer){
+                const int calls=asks;
+                assert(D::AskSticky(L"x",1,3,1,invalid,ow,skip,newer,rename)==D::D_SKIP);
+                assert(D::AskSticky(L"x",1,3,1,2,ow,skip,newer,rename)==D::D_OVERWRITE);
+                assert(asks==calls);
+            }
+            bool applied=false;std::string name="x";
+            assert(renameDecision(src,dst,applied,name) && applied==replace);
+            assert(name==(option==D::RENAME?"x.1":"x"));
+        }
+    }
+}
+''')

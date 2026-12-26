@@ -2617,14 +2617,17 @@ bool MTPPlugin::RenameSelectedItem() {
                 uint64_t dst_show = k.is_dir
                     ? ComputeRecursiveSize(k.storage_id, k.handle)
                     : k.size;
-                OverwriteDialog dlg(StrMB2Wide(new_name),
-                                    src_show, src_mt,
-                                    dst_show, static_cast<int64_t>(k.mtime_epoch));
-                auto choice = dlg.Ask();
-                if (choice == OverwriteDialog::SKIP || choice == OverwriteDialog::SKIP_ALL) {
-                    return true;
+                bool overwrite_all = false, skip_all = false, newer_all = false, rename_all = false;
+                const auto choice = OverwriteDialog::AskSticky(StrMB2Wide(new_name),
+                    src_show, src_mt, dst_show, static_cast<int64_t>(k.mtime_epoch),
+                    overwrite_all, skip_all, newer_all, rename_all);
+                if (choice == OverwriteDialog::D_RENAME) {
+                    DestinationIndex existing(std::move(kids.value), _backend->StorageIsCaseInsensitive(dst_storage));
+                    new_name = existing.FindFreeName(new_name);
+                    if (new_name.empty()) { WINPORT(SetLastError)(EEXIST); return false; }
+                    break;
                 }
-                if (choice == OverwriteDialog::CANCEL) return true;
+                if (choice != OverwriteDialog::D_OVERWRITE) return true;
                 // Aside-rename overwrite: restore on failure, no data loss.
                 std::string aside = AsideName(k.name);
                 auto rn = _backend->Rename(k.handle, aside);

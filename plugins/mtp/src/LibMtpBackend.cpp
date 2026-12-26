@@ -238,7 +238,7 @@ ObjectEntry FromMtpFile(const LIBMTP_file_t* f) {
     e.name = f->filename ? f->filename : "";
     e.is_dir = IsFolder(f->filetype);
     e.size = f->filesize;
-    e.mtime_epoch = static_cast<uint64_t>(f->modificationdate);
+    e.mtime_epoch = f->modificationdate > 0 ? static_cast<uint64_t>(f->modificationdate) : 0;
     // f->filetype is libmtp's enum, not the PTP ObjectFormatCode ListChildrenFast/FormatCodeName speak — leave format=0 ("unknown") instead of feeding mismatched values.
     e.format = 0;
     return e;

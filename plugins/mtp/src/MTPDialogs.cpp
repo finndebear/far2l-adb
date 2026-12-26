@@ -384,7 +384,9 @@ OverwriteDialog::Decision OverwriteDialog::AskSticky(
     if (overwrite_all) return D_OVERWRITE;
     if (skip_all)      return D_SKIP;
     if (rename_all)    return D_RENAME;
-    if (newer_all)     return (src_mtime > dst_mtime) ? D_OVERWRITE : D_SKIP;
+    // A missing or invalid device date is unknown, not older than a known date.
+    const Decision newer = dst_mtime > 0 && src_mtime > dst_mtime ? D_OVERWRITE : D_SKIP;
+    if (newer_all)     return newer;
     OverwriteDialog dlg(dest_name, src_size, src_mtime, dst_size, dst_mtime,
                         std::move(view_new), std::move(view_existing));
     switch (dlg.Ask()) {
@@ -392,8 +394,8 @@ OverwriteDialog::Decision OverwriteDialog::AskSticky(
         case SKIP:           return D_SKIP;
         case OVERWRITE_ALL:  overwrite_all = true; return D_OVERWRITE;
         case SKIP_ALL:       skip_all = true;      return D_SKIP;
-        case ONLY_NEWER:     return (src_mtime > dst_mtime) ? D_OVERWRITE : D_SKIP;
-        case ONLY_NEWER_ALL: newer_all = true;     return (src_mtime > dst_mtime) ? D_OVERWRITE : D_SKIP;
+        case ONLY_NEWER:     return newer;
+        case ONLY_NEWER_ALL: newer_all = true;     return newer;
         case RENAME:         return D_RENAME;
         case RENAME_ALL:     rename_all = true;    return D_RENAME;
         case CANCEL:         return D_CANCEL;
