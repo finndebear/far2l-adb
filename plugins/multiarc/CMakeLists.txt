@@ -187,6 +187,12 @@ endif()
 
 add_library (multiarc MODULE ${SOURCES})
 
+# glibc hides posix_memalign in strict C99 mode unless POSIX APIs are requested.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set_property(SOURCE src/formats/7z/C/Alloc.c APPEND PROPERTY
+        COMPILE_DEFINITIONS _POSIX_C_SOURCE=200809L)
+endif()
+
 target_compile_definitions(multiarc PRIVATE -D_7ZIP_ST -D_7ZIP_PPMD_SUPPPORT)
 
 target_link_libraries(multiarc utils far2l)
