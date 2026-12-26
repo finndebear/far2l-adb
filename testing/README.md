@@ -1,7 +1,8 @@
 ## How to run tests
-To run tests execute ./far2l-smoke-run.sh with argument - path to far2l which was built by cmake configured with -DTESTING=Yes  
-Example: `./far2l-smoke-run.sh ../../far2l.build/install/far2l`  
-Note: if provided far2l is built without testing support this will stuck for a while and fail then.
+
+Use `python3 -B testing/run.py --build` from the repository root for the local UT, IT, FT and DT suites. The [portable test guide](TESTING.md) covers prerequisites, filtering, device probes and machine-readable reports.
+
+To run just the JS smoke cases against an existing TESTING build, use `python3 -B testing/run.py --build-dir _build --group smoke`. Each case receives a fresh copy of its fixture and an isolated profile.
 
 ## Directory enumeration
 
