@@ -107,6 +107,7 @@ jobs:
         # Execute the build.  You can specify a specific target with "--target <NAME>"
         run: |
           cmake --build _build --config $BUILD_TYPE -j$(nproc --all)
+          test -s _build/install/Plugins/mtp/plug/mtp.far-plug-wide
   
       - name: Test
         shell: bash
@@ -167,6 +168,7 @@ jobs:
         # Execute the build.  You can specify a specific target with "--target <NAME>"
         run: |
           cmake --build _build --config $BUILD_TYPE -j$(nproc --all)
+          test -s _build/install/Plugins/mtp/plug/mtp.far-plug-wide
 
       - name: Validate AppStream metainfo file
         run: appstreamcli validate --strict _build/far2l/DE/io.github.elfmz.far2l.metainfo.xml
@@ -221,6 +223,7 @@ jobs:
         # Execute the build.  You can specify a specific target with "--target <NAME>"
         run: |
           cmake --build _build --config $BUILD_TYPE -j$(nproc --all)
+          test -s _build/install/Plugins/mtp/plug/mtp.far-plug-wide
 
       - name: Validate AppStream metainfo file
         run: appstreamcli validate --strict _build/far2l/DE/io.github.elfmz.far2l.metainfo.xml
@@ -260,6 +263,7 @@ jobs:
         # Execute the build.  You can specify a specific target with "--target <NAME>"
         run: |
           cmake --build _build --config $BUILD_TYPE -j$(sysctl -n hw.logicalcpu)
+          test -s _build/install/far2l.app/Contents/MacOS/Plugins/mtp/plug/mtp.far-plug-wide
 
   macos15-arm64-clang16:
     if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/master' && github.repository != 'elfmz/far2l') }}
@@ -296,3 +300,4 @@ jobs:
         # Execute the build.  You can specify a specific target with "--target <NAME>"
         run: |
           cmake --build _build --config $BUILD_TYPE -j$(sysctl -n hw.logicalcpu)
+          test -s _build/install/far2l.app/Contents/MacOS/Plugins/mtp/plug/mtp.far-plug-wide
