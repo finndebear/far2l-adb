@@ -182,18 +182,43 @@ func far2l_WriteToPeer(data []byte) {
 	}
 }
 
-func far2l_Close() {
-	if g_app != nil {
-		app:= g_app
-		log.Println("Stopping application due to ExpectExit wasnt called")
-		app.Stop()
-		_ = <-g_channel
-		app.Close()
-		g_app = nil
+// Only signal the child we started. A stuck terminal reader must not block
+// the next test or deliver its exit notification to the next process.
+func stopChild(child *os.Process, done <-chan int, grace time.Duration) bool {
+	_ = child.Signal(os.Interrupt)
+	select {
+	case <-done:
+		return true
+	case <-time.After(grace):
+	}
+	_ = child.Kill()
+	select {
+	case <-done:
+		return true
+	case <-time.After(grace):
+		return false
 	}
 }
 
-func termTask(args []string, cols int, rows int) {
+func far2l_Close() {
+	if g_app == nil {
+		return
+	}
+	app := g_app
+	aux_Snapshot("before-stop")
+	log.Println("Stopping application")
+	g_app = nil
+	if stopChild(app.Cmd().Process, g_channel, time.Second) {
+		app.Close()
+	} else {
+		log.Println("Timeout waiting for terminal cleanup")
+	}
+}
+
+func far2l_StartWithSize(args []string, cols int, rows int) far2l_Status {
+	if g_app != nil {
+		aux_Panic("far2l already running")
+	}
     opts := termtest.Options {
         CmdName: g_far2l_bin, // g_far2l_bin, 
 		Args: append([]string{"--test=" + g_far2l_sock}, args...),
@@ -202,23 +227,22 @@ func termTask(args []string, cols int, rows int) {
 			"FAR2L_TESTCTL=" + g_far2l_sock}...),
 		ExtraOpts: []expect.ConsoleOpt{expect.WithTermRows(rows), expect.WithTermCols(cols)},
     }
-	var err error
-    g_app, err = termtest.New(opts)
+	app, err := termtest.New(opts)
 	if err != nil {
-		aux_Warn(err.Error())
-	} else {
-		g_app.Wait()
-		code:= g_app.Cmd().ProcessState.ExitCode()
-		g_channel <- code
+		aux_Panic(err.Error())
+		return far2l_Status{}
 	}
-}
-
-func far2l_StartWithSize(args []string, cols int, rows int) far2l_Status {
-	if g_app != nil {
-		aux_Panic("far2l already running")
-	}
-	g_channel = make(chan int)
-	go termTask(args, cols, rows)
+	g_app = app
+	done := make(chan int, 1)
+	g_channel = done
+	go func() {
+		app.Wait()
+		code := -1
+		if state := app.Cmd().ProcessState; state != nil {
+			code = state.ExitCode()
+		}
+		done <- code
+	}()
 	return far2l_RecvStatus()
 }
 
@@ -344,8 +368,8 @@ func aux_Snapshot(name string) {
 		aux_Sleep(100)
 		if g_app != nil {
 			f, err := os.Create(g_test_workdir + "/snapshot-" + name + ".txt")
-			defer f.Close()
 			if err == nil {
+				defer f.Close()
 				f.WriteString(g_app.Snapshot())
 			}
 		}

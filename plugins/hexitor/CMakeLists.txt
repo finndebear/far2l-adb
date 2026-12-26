@@ -13,8 +13,8 @@ src/plugin.cpp
 src/progress.cpp
 src/settings.cpp
 src/statusbar_ctl.cpp
-src/fardialog.cpp
-src/farapi.cpp
+../common/dialogs/fardialog.cpp
+../common/dialogs/farapi.cpp
 )
 
 add_library (hexitor MODULE ${SOURCES})
@@ -23,7 +23,7 @@ target_link_libraries(hexitor utils far2l)
 
 target_compile_definitions(hexitor PRIVATE -DWINPORT_DIRECT -DUNICODE -DFAR_USE_INTERNALS)
 
-target_include_directories(hexitor PRIVATE .)
+target_include_directories(hexitor PRIVATE . ../common/dialogs)
 target_include_directories(hexitor PRIVATE ${CMAKE_SOURCE_DIR}/far2l/far2sdk)
 target_include_directories(hexitor PRIVATE ${CMAKE_SOURCE_DIR}/WinPort)
 
@@ -57,3 +57,17 @@ setup_target_auxiliary_files(${CURRENT_TARGET}
         "${INSTALL_DIR}/Plugins/${CURRENT_TARGET}/"
 )
 add_dependencies(${CURRENT_TARGET} copy_aux_files_for_${CURRENT_TARGET})
+
+if(TESTING)
+    enable_testing()
+    add_executable(hexitor_save_test EXCLUDE_FROM_ALL tests/save_as.cpp src/file.cpp)
+    target_compile_definitions(hexitor_save_test PRIVATE WINPORT_DIRECT UNICODE FAR_USE_INTERNALS)
+    target_include_directories(hexitor_save_test PRIVATE src ../common/dialogs ${CMAKE_SOURCE_DIR}/far2l/far2sdk ${CMAKE_SOURCE_DIR}/WinPort)
+    target_link_libraries(hexitor_save_test PRIVATE WinPort)
+    if(CMAKE_COMPILER_IS_GNUCXX AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 9)
+        target_link_libraries(hexitor_save_test PRIVATE stdc++fs)
+    endif()
+    add_test(NAME hexitor_save_runs COMMAND hexitor_save_test T11)
+    add_test(NAME hexitor_save_source COMMAND hexitor_save_test B11)
+    add_test(NAME hexitor_save_destination COMMAND hexitor_save_test B12)
+endif()

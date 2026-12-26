@@ -136,7 +136,7 @@ static void enumerateProcesses(std::vector<FarPidInfo>& v)
 
 		proc_cmdline.clear();
 
-		ReadWholeFile(path.assign("/proc/").append(entry->d_name).append("/cmdline").c_str(), proc_cmdline);
+		ReadWholeFile(path.assign("/proc/").append(entry->d_name).append("/cmdline").c_str(), proc_cmdline, 1);
 		if (proc_cmdline.empty())
 			continue; // likely kernel task
 
@@ -150,12 +150,10 @@ static void enumerateProcesses(std::vector<FarPidInfo>& v)
 		ReadWholeFile(path.assign("/proc/").append(entry->d_name).append("/comm").c_str(), proc_comm);
 		StrTrimRight(proc_comm, "\n");
 
-		parts.clear();
-		StrExplode(parts, proc_status, "\r\n");
-		for (const auto &part : parts) {
-			if (StrStartsFrom(part, "Uid:")) {
-				unsigned long ruid{}, euid{}, suid{}, fsuid{};
-				sscanf(part.c_str() + 4, "%ld %ld %ld %ld", &ruid, &euid, &suid, &fsuid);
+		const size_t uid = proc_status.compare(0, 4, "Uid:") == 0 ? 0 : proc_status.find("\nUid:");
+		if (uid != std::string::npos) {
+			unsigned long ruid;
+			if (sscanf(proc_status.c_str() + uid, " Uid: %lu", &ruid) == 1) {
 				const char *psz = OwnerNameByID(ruid);
 				if (psz) uid_name = psz;
 			}

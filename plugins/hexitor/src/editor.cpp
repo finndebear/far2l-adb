@@ -378,7 +378,7 @@ void editor::save_as()
 
 	if (file::file_exist(new_file_name)) {
 		const wchar_t* msg[] = {
-			I18N(ps_sav_title), I18N(ps_sav_file), _file.name(), I18N(ps_sav_alrexist), I18N(ps_sav_overwrq)
+			I18N(ps_sav_title), I18N(ps_sav_file), new_file_name, I18N(ps_sav_alrexist), I18N(ps_sav_overwrq)
 		};
 		if (msg_box(FMSG_WARNING | FMSG_MB_YESNO, msg) != 0)
 			return;
@@ -388,10 +388,11 @@ void editor::save_as()
 
 	DWORD save_status;
 	while ((save_status = _file.save_as(new_file_name, _upd_data, &editor::copy_progress_routine, &progress_wnd)) != ERROR_SUCCESS) {
-		if (save_status != NO_ERROR)
+		if (save_status == ERROR_CANCELLED)
 			return;
+		SetLastError(save_status);
 		const wchar_t* err_msg[] = {
-			I18N(ps_sav_title), I18N(ps_err_save_file), _file.name()
+			I18N(ps_sav_title), I18N(ps_err_save_file), new_file_name
 		};
 		if (msg_box(FMSG_WARNING | FMSG_ERRORTYPE | FMSG_MB_RETRYCANCEL, err_msg) != 0)
 			return;

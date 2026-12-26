@@ -24,7 +24,7 @@ set_target_properties(jumpword
 set_property(DIRECTORY APPEND PROPERTY COMPILE_DEFINITIONS
   $<$<CONFIG:Debug>:_DEBUG>)
 
-add_custom_command(TARGET jumpword POST_BUILD
-   DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/configs
+add_custom_target(copy_jumpword_configs
    COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_SOURCE_DIR}/configs "${INSTALL_DIR}/Plugins/jumpword"
 )
+add_dependencies(jumpword copy_jumpword_configs)

@@ -2,6 +2,7 @@
 
 // Standard library includes
 #include <string>
+#include <chrono>
 #include <memory>
 #include <cstdint>
 #include <atomic>
@@ -76,7 +77,7 @@ private:
     static std::string runAdbProcess(const std::vector<std::string>& args, int timeout_ms = kAdbProcessTimeoutMs);
     static std::string runAdbProcessWithPty(const std::vector<std::string>& args, const std::function<void(const std::string&)>& on_chunk, const std::function<bool()>& abort_check = {}, int idle_timeout_ms = 0);
     std::string generateMarker();
-    bool writeCommand(const std::string& command, const std::string& marker);
-    std::string readResponse(const std::string& marker);
+    bool writeCommand(const std::string& command, const std::string& marker, std::chrono::steady_clock::time_point deadline);
+    std::string readResponse(const std::string& marker, std::chrono::steady_clock::time_point deadline);
     void setError(const std::string& error);
 };

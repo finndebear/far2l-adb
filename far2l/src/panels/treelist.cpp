@@ -423,24 +423,21 @@ void TreeList::Update(int Mode)
 
 		SyncDir();
 
-		bool removedInvalid = false;
-		for (int i = TreeCount - 1; i >= 0; --i) {
+		int kept = 0;
+		for (int i = 0; i < TreeCount; ++i) {
 			TreeItem *item = ListData[i].get();
-			if (!item)
-				continue;
-			if (apiGetFileAttributes(item->strName) == INVALID_FILE_ATTRIBUTES) {
-				ListData.erase(ListData.begin() + i);
-				removedInvalid = true;
-				if (CurFile > i)
-					--CurFile;
-				if (CurTopFile > i)
-					--CurTopFile;
-				if (WorkDir > i)
-					--WorkDir;
+			if (item && apiGetFileAttributes(item->strName) == INVALID_FILE_ATTRIBUTES) {
+				if (CurFile > kept) --CurFile;
+				if (CurTopFile > kept) --CurTopFile;
+				if (WorkDir > kept) --WorkDir;
+			} else {
+				if (i != kept) ListData[kept] = std::move(ListData[i]);
+				++kept;
 			}
 		}
 
-		if (removedInvalid) {
+		if (kept != TreeCount) {
+			ListData.resize(kept);
 			TreeCount = static_cast<long>(ListData.size());
 			VisibleDirty = true;
 			if (TreeCount > 0) {

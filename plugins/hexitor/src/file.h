@@ -72,12 +72,12 @@ public:
 	DWORD save(const map<UINT64, BYTE>& upd_data);
 
 	/**
-	 * Save file with new name
+	 * Save to a different regular file, publishing edits only after a complete copy.
 	 * \param file_name new file name
 	 * \param upd_data map with updated data description (offset, byte value)
 	 * \param progress_routine pointer to progress routine function
 	 * \param data data passed to progress_routine
-	 * \return error code (ERROR_SUCCESS if no error, ERROR_REQUEST_ABORTED if operation aborted by user)
+	 * \return ERROR_SUCCESS, ERROR_CANCELLED, or a file error. On failure this file stays open.
 	 */
 	DWORD save_as(const wchar_t* file_name, const map<UINT64, BYTE>& upd_data, LPPROGRESS_ROUTINE progress_routine, LPVOID data);
 

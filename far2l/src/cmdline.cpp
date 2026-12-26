@@ -1284,7 +1284,6 @@ int CommandLine::ProcessKeyIfVisible(FarKey Key)
 	}
 
 	FARString strStr;
-	const wchar_t *PStr;
 	switch (Key) {
 		case KEY_CTRLE:
 		case KEY_CTRLX:
@@ -1299,21 +1298,17 @@ int CommandLine::ProcessKeyIfVisible(FarKey Key)
 			return TRUE;
 
 		case KEY_ESC:
-			if (Key == KEY_ESC) {
-				if (!m_multilineLines.empty()) {
-					CmdStr.SetString(L"", FALSE);
-					ClearMultilineState();
-					Show();
-					return TRUE;
-				}
-				// $ 24.09.2000 SVS - Если задано поведение по "Несохранению при Esc", то позицию в хистори не меняем и ставим в первое положение.
-				if (Opt.CmdHistoryRule)
-					CtrlObject->CmdHistory->ResetPosition();
-
-				PStr = L"";
+			if (!m_multilineLines.empty()) {
+				CmdStr.SetString(L"", FALSE);
+				ClearMultilineState();
+				Show();
+				return TRUE;
 			}
+			// $ 24.09.2000 SVS - Если задано поведение по "Несохранению при Esc", то позицию в хистори не меняем и ставим в первое положение.
+			if (Opt.CmdHistoryRule)
+				CtrlObject->CmdHistory->ResetPosition();
 
-			SetString(PStr);
+			SetString(L"");
 			return TRUE;
 		case KEY_CTRLU:
 			CmdStr.Select(-1, 0);

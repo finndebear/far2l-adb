@@ -12,9 +12,13 @@ struct ApprovedDestination
 	dev_t device{};
 	ino_t inode{};
 	bool exists = false;
+	bool watch_version = false;
+	timespec changed{};
+	mode_t permissions = 0600;
 
 	ApprovedDestination() = default;
 	explicit ApprovedDestination(const struct stat &s) : device(s.st_dev), inode(s.st_ino), exists(true) {}
+	static ApprovedDestination Version(const struct stat &s, bool preserve_permissions = false);
 	bool Matches(const std::string &path) const;
 };
 

@@ -3,6 +3,7 @@
 #include <utils.h>
 #include <base64.h>
 #include <UtfConvert.hpp>
+#include "ClipboardPayload.hpp"
 
 FSClipboardBackend::FSClipboardBackend() :
 	_shared_resource("fsclip", 0)
@@ -82,29 +83,7 @@ void *FSClipboardBackend::OnClipboardGetData(UINT format)
 	if (data.empty())
 		return nullptr;
 
-	void *out;
-	if (format == CF_UNICODETEXT) {
-		size_t utf8_len = data.size();
-		while (utf8_len && !data[utf8_len - 1]) {
-			--utf8_len;
-		}
-
-		std::wstring ws;
-		MB2Wide((const char *)data.data(), utf8_len, ws);
-
-		out = WINPORT(ClipboardAlloc)( (ws.size() + 1) * sizeof(wchar_t));
-		if (out) {
-			memcpy(out, ws.c_str(), (ws.size() + 1) * sizeof(wchar_t));
-		}
-
-	} else {
-		out = WINPORT(ClipboardAlloc)(data.empty() ? 1 : data.size());
-		if (out && !data.empty()) {
-			memcpy(out, data.data(), data.size());
-		}
-	}
-
-	return out;
+	return ClipboardPayload(format, data);
 }
 
 UINT FSClipboardBackend::OnClipboardRegisterFormat(const wchar_t *lpszFormat)

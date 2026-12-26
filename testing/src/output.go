@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 	"strings"
-	"context"
+
 	"encoding/binary"
 )
 
@@ -261,24 +261,20 @@ func far2l_ExpectExit(code int, tmout int) string {
 	}
 	far2l_ReqBye()
 
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(tmout) * time.Millisecond)
-	defer func() {
-		if (g_app != nil) {
-			app:= g_app
-			g_app = nil
-			app.Close()
-		}
-		cancel() 
-	}()
 	select {
-		case result:= <-g_channel:
-			if result != 0 {
-				setErrorString(fmt.Sprintf("ExpectExit: ERROR %d", result))
-				return fmt.Sprintf("ERROR: %d", result)
-			}
-		case <-ctx.Done():
-			setErrorString(fmt.Sprintf("ExpectExit: TIMEOUT"))
-			return "ERROR: TIMEOUT"
+	case result := <-g_channel:
+		if g_app != nil {
+			g_app.Close()
+			g_app = nil
+		}
+		if result != code {
+			setErrorString(fmt.Sprintf("ExpectExit: ERROR %d", result))
+			return fmt.Sprintf("ERROR: %d", result)
+		}
+	case <-time.After(time.Duration(tmout) * time.Millisecond):
+		far2l_Close()
+		setErrorString("ExpectExit: TIMEOUT")
+		return "ERROR: TIMEOUT"
 	}
 	log.Println("ExpectExit: DONE")
 	return ""

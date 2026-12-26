@@ -87,7 +87,7 @@ static std::wstring g_loadedContent;
 static bool g_enabled = true;
 static bool g_useHotkey = true;
 
-static std::wstring NormalizeMemoContent(const std::wstring &input);
+static std::wstring NormalizeMemoContent(std::wstring input);
 static void ShowSaveError(const wchar_t *path, int err);
 
 static inline const wchar_t *GetMsg(int msgId) {
@@ -101,12 +101,23 @@ static std::wstring GetMemoFilePath(int index) {
   return MB2Wide(InMyConfig(buf, false).c_str());
 }
 
-static void SaveState() {
-  KeyFileHelper kf(InMyConfig(INI_PATH));
+static bool SaveState() {
+  const auto path = InMyConfig(INI_PATH);
+  KeyFileHelper kf(path);
   kf.SetInt(INI_S_SETTINGS, INI_K_ENABLED, g_enabled ? 1 : 0);
   kf.SetInt(INI_S_SETTINGS, INI_K_HOTKEY, g_useHotkey ? 1 : 0);
   kf.SetInt(INI_S_SETTINGS, INI_K_LAST, g_currentMemo);
-  kf.Save();
+  while (!kf.Save()) {
+    const int error = errno ? errno : EIO;
+    const auto detail = MB2Wide(path.c_str()) + std::wstring(L": ") + MB2Wide(strerror(error));
+    const wchar_t* lines[] = {GetMsg(MMemo), GetMsg(MSaveError), detail.c_str()};
+    if (g_far.Message(g_far.ModuleNumber, FMSG_WARNING | FMSG_MB_RETRYCANCEL,
+                      nullptr, lines, 3, 0) != 0) {
+      kf.DiscardChanges();
+      return false;
+    }
+  }
+  return true;
 }
 
 static int GetLastMemo() {
@@ -220,14 +231,30 @@ static void SetUseHotkey(bool v) {
   SaveState();
 }
 
+static ApprovedDestination g_versions[MEMO_COUNT];
+
 static bool LoadFile(int idx, std::wstring& result) {
   const auto path = GetMemoFilePath(idx);
   DBG("LoadFile(%d): %ls", idx, path.c_str());
+  const auto local = Wide2MB(path.c_str());
+  struct stat st{};
+  ApprovedDestination version;
+  if (lstat(local.c_str(), &st) == 0) {
+    if (!S_ISREG(st.st_mode)) {
+      ShowSaveError(path.c_str(), EINVAL);
+      return false;
+    }
+    version = ApprovedDestination::Version(st);
+  } else if (errno != ENOENT) {
+    ShowSaveError(path.c_str(), errno);
+    return false;
+  }
   std::string content;
-  if (!ReadTextFile(Wide2MB(path.c_str()), content, true)) {
+  if (!ReadTextFile(local, content, !version.exists) || !version.Matches(local)) {
     ShowSaveError(path.c_str(), errno ? errno : EIO);
     return false;
   }
+  g_versions[idx] = version;
   result = NormalizeMemoContent(MB2Wide(content.c_str()));
   return true;
 }
@@ -235,34 +262,34 @@ static bool LoadFile(int idx, std::wstring& result) {
 static bool SaveFile(int idx, const std::wstring &content) {
   const auto path = GetMemoFilePath(idx);
   const auto local_path = Wide2MB(path.c_str());
+  const auto& version = g_versions[idx];
+  if (!version.Matches(local_path)) {
+    ShowSaveError(path.c_str(), ESTALE);
+    return false;
+  }
   if (content.empty()) {
-    if (unlink(local_path.c_str()) == 0 || errno == ENOENT) return true;
-  } else if (WriteFileAtomically(local_path, Wide2MB(content.c_str()), true)) {
+    if (!version.exists || unlink(local_path.c_str()) == 0) return true;
+  } else if (WriteFileAtomically(local_path, Wide2MB(content.c_str()), version)) {
     return true;
   }
   ShowSaveError(path.c_str(), errno ? errno : EIO);
   return false;
 }
 
-static std::wstring NormalizeMemoContent(const std::wstring &input) {
-  std::wstring normalized;
-  normalized.reserve(input.size());
+static std::wstring NormalizeMemoContent(std::wstring input) {
+  size_t used = 0;
+  bool text = false;
   for (size_t i = 0; i < input.size(); ++i) {
     wchar_t ch = input[i];
     if (ch == L'\r') {
-      if (i + 1 < input.size() && input[i + 1] == L'\n')
-        ++i;
-      normalized.push_back(L'\n');
-    } else {
-      normalized.push_back(ch);
+      if (i + 1 < input.size() && input[i + 1] == L'\n') ++i;
+      ch = L'\n';
     }
+    input[used++] = ch;
+    text |= ch != L'\n';
   }
-
-  for (wchar_t ch : normalized) {
-    if (ch != L'\n')
-      return normalized;
-  }
-  return L"";
+  input.resize(text ? used : 0);
+  return input;
 }
 
 static std::wstring GetMemoText(HANDLE hDlg) {
@@ -274,7 +301,7 @@ static std::wstring GetMemoText(HANDLE hDlg) {
   std::wstring content(len + 1, L'\0');
   g_far.SendDlgMessage(hDlg, DM_GETTEXTPTR, DI_MEMO, (LONG_PTR)content.data());
   content.resize(wcslen(content.c_str()));
-  return NormalizeMemoContent(content);
+  return NormalizeMemoContent(std::move(content));
 }
 
 static std::wstring BuildMemoTitle() {
@@ -356,7 +383,7 @@ static void SaveAs(HANDLE hDlg) {
     if (g_far.Message(g_far.ModuleNumber, FMSG_WARNING | FMSG_MB_YESNO,
           nullptr, items, sizeof(items) / sizeof(items[0]), 0) != 0) return;
   }
-  const auto approved = replace ? ApprovedDestination(info) : ApprovedDestination{};
+  const auto approved = replace ? ApprovedDestination::Version(info, true) : ApprovedDestination{};
   if (!WriteFileAtomically(mbPath, Wide2MB(content.c_str()), approved))
     ShowSaveError(path, errno ? errno : EIO);
 }

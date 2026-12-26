@@ -29,6 +29,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 */
 
+#include <cinttypes>
 #include "colors.hpp"
 #include "headers.hpp"
 //#include "palette.hpp"
@@ -296,7 +297,7 @@ void FarColors::AdjustContrastLevels() noexcept
 			FarColorToExpr(cc2, tmp2, 256);
 
 			if (level != ContrastLevel::Good) 
-				fprintf(stderr, "%s: Color[%lu]: %s: %lx %s -> %lx %s\n", ColorsInit[i].name.c_str(), i, contrastToString(level), cc, tmp1, cc2, tmp2);
+				fprintf(stderr, "%s: Color[%lu]: %s: %" PRIx64 " %s -> %" PRIx64 " %s\n", ColorsInit[i].name.c_str(), i, contrastToString(level), cc, tmp1, cc2, tmp2);
 
 			FARColors.colors[i] = cc2;
 		}

@@ -17,7 +17,7 @@ add_custom_target(copy_themes ALL)
 
 foreach(dir IN LISTS RESOURCE_DIRS)
     add_custom_command(
-        TARGET copy_themes
+        TARGET copy_themes POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_directory
                 "${CMAKE_CURRENT_SOURCE_DIR}/${dir}"
                 "$<TARGET_FILE_DIR:far2l>/themes/${dir}"

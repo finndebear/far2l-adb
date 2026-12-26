@@ -40,17 +40,14 @@ void CheckedCloseFDPair(int *fd)
 size_t WriteAll(int fd, const void *data, size_t len, size_t chunk)
 {
 	for (size_t ofs = 0; ofs < len; ) {
-		if (chunk == (size_t)-1 || chunk >= len) {
-			chunk = len;
-		}
-		ssize_t written = write(fd, (const char *)data + ofs, chunk);
+		const ssize_t written = write(fd, (const char *)data + ofs, std::min(chunk, len - ofs));
+		if (written < 0 && (errno == EAGAIN || errno == EINTR))
+			continue;
 		if (written <= 0) {
-			if (errno != EAGAIN && errno != EINTR) {
-				return ofs;
-			}
-		} else {
-			ofs+= std::min((size_t)written, chunk);
+			if (written == 0) errno = EIO;
+			return ofs;
 		}
+		ofs+= static_cast<size_t>(written);
 	}
 	return len;
 }
@@ -118,13 +115,13 @@ bool IsPathIn(const wchar_t *path, const wchar_t *root)
 	while (root_len > 1 && root[root_len - 1] == GOOD_SLASH)
 		--root_len;
 
-	if (path_len < root_len)
+	if (!root_len || path_len < root_len)
 		return false;
 
 	if (memcmp(path, root, root_len * sizeof(wchar_t)) != 0)
 		return false;
 
-	if (root_len > 1 && path[root_len] && path[root_len] != GOOD_SLASH)
+	if (!(root_len == 1 && root[0] == GOOD_SLASH) && path[root_len] && path[root_len] != GOOD_SLASH)
 		return false;
 
 	return true;
@@ -140,6 +137,7 @@ void AbbreviateString(std::string &path, size_t needed_length)
 		const auto ellipsis = L"…";
 		std::wstring wpath = StrMB2Wide(path);
 		len = wpath.size();
+		if (len <= needed_length) return;
 		size_t delta = len - (needed_length - 1);
 		wpath.replace((len - delta) / 2, delta, ellipsis);
 		StrWide2MB(wpath, path);
@@ -182,9 +180,8 @@ std::wstring ThousandSeparatedString(unsigned long long value)
 		if (th_sep == 3) {
 			str+= L'`';
 			th_sep = 0;
-		} else {
-			++th_sep;
 		}
+		++th_sep;
 		str+= digit;
 	}
 

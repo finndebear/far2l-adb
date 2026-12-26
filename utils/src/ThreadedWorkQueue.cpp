@@ -30,8 +30,8 @@ public:
 
 ThreadedWorkQueue::OrderedItemsDestroyer::~OrderedItemsDestroyer()
 {
-	for (auto *twi : *this) {
-		delete twi;
+	for (auto &slot : *this) {
+		delete slot.item;
 	}
 }
 
@@ -52,61 +52,28 @@ ThreadedWorkQueue::~ThreadedWorkQueue()
 	_workers.clear(); // this also joins them
 	ASSERT(_working == 0);
 
-	fprintf(stderr,
-		"%s: threads=%lu/%lu done=%lu finalized=%lu unprocessed_backlog=%lu unprocessed_done=%lu _backlog_waits=%lu\n",
-			__FUNCTION__, (unsigned long)workers_count, (unsigned long)_threads_count,
-			(unsigned long)_done_counter, (unsigned long)_finalized_counter,
-			(unsigned long)_backlog.size(), (unsigned long)_done.size(), (unsigned long)_backlog_waits);
-
-	for (const auto &it : _done) {
-		delete it.second;
-	}
-	for (auto *twi: _backlog) {
-		delete twi;
-	}
+	for (auto &slot : _items)
+		delete slot.item;
 }
 
-// invoked by ThreadedWorker from its thread routine
 void ThreadedWorkQueue::WorkerThreadProc()
 {
-	size_t seq = 0;
-	IThreadedWorkItem *twi = nullptr;
-	for (;;) {
-		if (twi) try {
-			twi->WorkProc();
-
-		} catch (std::exception &e) {
-			fprintf(stderr, "%s/WorkProc: %s", __FUNCTION__, e.what());
+	std::unique_lock<std::mutex> lock(_mtx);
+	while (true) {
+		_cond.wait(lock, [&]{ return _stopping || _next != _items.end(); });
+		if (_stopping) return;
+		auto slot = _next++;
+		++_working;
+		lock.unlock();
+		try {
+			slot->item->WorkProc();
+		} catch (const std::exception &e) {
+			fprintf(stderr, "%s/WorkProc: %s\n", __FUNCTION__, e.what());
 		}
-
-		std::unique_lock<std::mutex> lock(_mtx);
-		while (twi) try {
-			_done.emplace(seq, twi);
-			_working--;
-			if (_notify_on_done) {
-				_notify_on_done = false;
-				_cond.notify_all();
-			}
-			twi = nullptr;
-
-		} catch (std::exception &e) { // OOM? retry in one second til memory will appear
-			fprintf(stderr, "%s: %s", __FUNCTION__, e.what());
-			sleep(1);
-		}
-
-		if (_stopping) {
-			break;
-		}
-
-		if (_backlog.empty()) {
-			_cond.wait(lock);
-
-		} else {
-			seq = ++_done_counter;
-			twi = _backlog.front();
-			_backlog.pop_front();
-			_working++;
-		}
+		lock.lock();
+		slot->done = true;
+		--_working;
+		_cond.notify_all();
 	}
 }
 
@@ -120,30 +87,24 @@ void ThreadedWorkQueue::Queue(IThreadedWorkItem *twi, size_t backlog_limit)
 
 	{
 		std::unique_lock<std::mutex> lock(_mtx);
-		if (_workers.empty() || (!_backlog.empty() && _workers.size() < _threads_count)) {
+		FetchOrderedDoneItems(oid);
+		if (_workers.size() < _threads_count && (_working == _workers.size() || _next != _items.end())) {
 			try {
 				_workers.emplace_back(this);
-			} catch (std::exception &e) {
+			} catch (const std::exception &e) {
 				fprintf(stderr, "%s/WORKER: %s\n", __FUNCTION__, e.what());
 			}
 		}
 		if (!_workers.empty()) {
-			_backlog.emplace_back(twi);
+			_items.push_back({twi});
+			if (_next == _items.end()) _next = std::prev(_items.end());
 			twi = nullptr;
-			if (_backlog.size() == 1) {
-				_cond.notify_one();
-			} else {
-				_cond.notify_all();
-			}
-			if (_backlog.size() > backlog_limit) {
-				++_backlog_waits;
-				do {
-					_notify_on_done = true;
-					_cond.wait(lock);
-				} while (_backlog.size() > backlog_limit);
+			_cond.notify_one();
+			while (_items.size() > backlog_limit) {
+				_cond.wait(lock, [&]{ return _items.front().done; });
+				FetchOrderedDoneItems(oid);
 			}
 		}
-		FetchOrderedDoneItems(oid);
 	}
 
 	if (twi) {
@@ -161,24 +122,14 @@ void ThreadedWorkQueue::Finalize()
 {
 	OrderedItemsDestroyer oid;
 	std::unique_lock<std::mutex> lock(_mtx);
-	for (;;) {
-		if (_backlog.empty() && _working == 0) {
-			FetchOrderedDoneItems(oid);
-			break;
-		}
-		_notify_on_done = true;
-		_cond.wait(lock);
-	}
+	_cond.wait(lock, [&]{ return _next == _items.end() && _working == 0; });
+	FetchOrderedDoneItems(oid);
 }
 
-// must be invoked under _mtx lock held
 void ThreadedWorkQueue::FetchOrderedDoneItems(OrderedItemsDestroyer &oid)
 {
-	while (!_done.empty() && _done.begin()->first == _finalized_counter + 1) {
-		++_finalized_counter;
-		oid.emplace_back(_done.begin()->second);
-		_done.erase(_done.begin());
-	}
+	while (!_items.empty() && _items.front().done)
+		oid.splice(oid.end(), _items, _items.begin());
 }
 
 ////////////////////////////////////////

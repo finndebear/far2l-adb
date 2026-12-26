@@ -3540,9 +3540,26 @@ bool Viewer::vgetc(WCHAR &C)
 #define RB_HEX 4
 #define RB_DEC 5
 
+// All API offsets and FileSize use viewer units. Only numeric dialog input uses bytes.
+static int64_t ViewerPosition(int64_t size, int64_t current, int64_t offset, bool relative, bool percent)
+{
+	if (size <= 0) return 0;
+	if (percent) {
+		if (offset > 100 || offset < -100) return current;
+		const int64_t magnitude = offset < 0 ? -offset : offset;
+		const int64_t distance = size / 100 * magnitude + (size % 100 * magnitude + 99) / 100;
+		offset = offset < 0 ? -distance : distance;
+	}
+	if (!relative) current = 0;
+	if (offset < -current) return 0;
+	if (offset > size - current) return size;
+	return current + offset;
+}
+
 void Viewer::GoTo(int ShowDlg, int64_t Offset, DWORD Flags)
 {
 	int64_t Relative = 0;
+	bool percent = (Flags & VSP_PERCENT) != 0;
 	const wchar_t *LineHistoryName = L"ViewerOffset";
 	DialogDataEx GoToDlgData[] = {
 		{DI_DOUBLEBOX,   3, 1, 31, 7, {0}, 0,Msg::ViewerGoTo },
@@ -3598,113 +3615,25 @@ void Viewer::GoTo(int ShowDlg, int64_t Offset, DWORD Flags)
 				// Relative=0; // при hex значении никаких относительных значений?
 			}
 
-			if (GoToDlg[RB_PRC].Selected) {
-				// int cPercent=ToPercent64(FilePos,FileSize);
+			percent = GoToDlg[RB_PRC].Selected;
+			if (percent) {
 				PrevMode = 0;
-				int Percent = _wtoi(GoToDlg[1].strData);
-
-				// if ( Relative && (cPercent+Percent*Relative<0) || (cPercent+Percent*Relative>100)) // за пределы - низя
-				//	return;
-				if (Percent > 100)
-					return;
-
-				// if ( Percent<0 )
-				//	Percent=0;
-				Offset = FileSize / 100 * Percent;
-
+				Offset = _wtoi(GoToDlg[1].strData);
+				if (Offset < 0 || Offset > 100) return;
+			} else {
+				PrevMode = GoToDlg[RB_HEX].Selected ? 1 : 2;
+				auto bytes = wcstoull(GoToDlg[1].strData, nullptr, PrevMode == 1 ? 16 : 10);
 				switch (VM.CodePage) {
-					case CP_UTF32LE:
-					case CP_UTF32BE:
-						Offset*= 4;
-						break;
-					case CP_UTF16LE:
-					case CP_UTF16BE:
-						Offset*= 2;
-						break;
+					case CP_UTF32LE: case CP_UTF32BE: bytes /= 4; break;
+					case CP_UTF16LE: case CP_UTF16BE: bytes /= 2; break;
 				}
-
-				while (ToPercent64(Offset, FileSize) < Percent)
-					Offset++;
+				Offset = bytes > INT64_MAX ? INT64_MAX : static_cast<int64_t>(bytes);
 			}
-
-			if (GoToDlg[RB_HEX].Selected) {
-				PrevMode = 1;
-				Offset = wcstoull(GoToDlg[1].strData, nullptr, 16);
-			}
-
-			if (GoToDlg[RB_DEC].Selected) {
-				PrevMode = 2;
-				Offset = wcstoull(GoToDlg[1].strData, nullptr, 10);
-			}
-		}		// ShowDlg
-		else {
-			Relative = Flags & VSP_RELATIVE;
-			if (Offset < 0)
-				Relative = -Relative;
-
-			if (Flags & VSP_PERCENT) {
-				int64_t Percent = Offset;
-
-				if (Percent > 100)
-					return;
-
-				// if ( Percent<0 )
-				//	Percent=0;
-				Offset = FileSize / 100 * Percent;
-
-				switch (VM.CodePage) {
-					case CP_UTF32LE:
-					case CP_UTF32BE:
-						Offset*= 4;
-						break;
-					case CP_UTF16LE:
-					case CP_UTF16BE:
-						Offset*= 2;
-						break;
-				}
-
-				while (ToPercent64(Offset, FileSize) < Percent)
-					Offset++;
-			}
+			if (Relative < 0) Offset = -Offset;
+		} else {
+			Relative = (Flags & VSP_RELATIVE) != 0;
 		}
-
-		if (Relative) {
-			if (Relative == -1 && Offset > FilePos)		// меньше нуля, if (FilePos<0) не пройдет - FilePos у нас uint32_t
-				FilePos = 0;
-			else
-				switch (VM.CodePage) {
-					case CP_UTF32LE:
-					case CP_UTF32BE:
-						FilePos = FilePos + Offset * Relative / 4;
-						break;
-
-					case CP_UTF16LE:
-					case CP_UTF16BE:
-						FilePos = FilePos + Offset * Relative / 2;
-						break;
-
-					default:
-						FilePos = FilePos + Offset * Relative;
-				}
-
-		} else
-			switch (VM.CodePage) {
-				case CP_UTF32LE:
-				case CP_UTF32BE:
-					FilePos = Offset / 4;
-					break;
-
-				case CP_UTF16LE:
-				case CP_UTF16BE:
-					FilePos = Offset / 2;
-					break;
-
-				default:
-					FilePos = Offset;
-			}
-
-		if (FilePos > FileSize || FilePos < 0)	// и куда его несет?
-			FilePos = FileSize;					// там все равно ничего нету
+		FilePos = ViewerPosition(FileSize, FilePos, Offset, Relative != 0, percent);
 	}
 	// коррекция
 	AdjustFilePos();
@@ -4011,33 +3940,11 @@ int Viewer::ViewerControl(int Command, void *Param)
 		case VCTL_SETPOSITION: {
 			if (Param) {
 				ViewerSetPosition *vsp = (ViewerSetPosition *)Param;
-				bool isReShow = vsp->StartPos != FilePos;
-
-				if ((LeftPos = vsp->LeftPos) < 0)
-					LeftPos = 0;
-
-				/*
-					$ 20.01.2003 IS
-					Если кодировка - юникод, то оперируем числами, уменьшенными в
-					2 раза. Поэтому увеличим StartPos в 2 раза, т.к. функция
-					GoTo принимает смещения в _байтах_.
-				*/
-
-				int64_t NewPos = vsp->StartPos;
-
-				switch (VM.CodePage) {
-					case CP_UTF32LE:
-					case CP_UTF32BE:
-						NewPos*= 4;
-						break;
-
-					case CP_UTF16LE:
-					case CP_UTF16BE:
-						NewPos*= 2;
-						break;
-				}
-
-				GoTo(FALSE, NewPos, vsp->Flags);
+				const auto oldPos = FilePos;
+				const auto oldLeft = LeftPos;
+				if ((LeftPos = vsp->LeftPos) < 0) LeftPos = 0;
+				GoTo(FALSE, vsp->StartPos, vsp->Flags);
+				const bool isReShow = oldPos != FilePos || oldLeft != LeftPos;
 
 				if (isReShow && !(vsp->Flags & VSP_NOREDRAW))
 					ScrBuf.Flush();

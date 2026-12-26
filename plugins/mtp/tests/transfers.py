@@ -87,8 +87,9 @@ struct Backend {
 struct MTPPlugin {
  std::shared_ptr<Backend> _backend=std::make_shared<Backend>();
  struct RecursiveStats{uint64_t size=0,count=0;};
- struct HostFallbackItem{uint32_t src_handle;proto::ObjectEntry src_stat;uint32_t dst_storage_id,dst_parent;std::string dst_name;uint64_t total_bytes=0,total_files=0;uint32_t approved_handle=0;};
- struct DeviceCopyItem{uint32_t handle;proto::ObjectEntry stat;RecursiveStats rstats;std::string target_name;bool skip=false;std::optional<proto::ObjectEntry> overwrite;};
+ enum {PPIF_SELECTED=2};struct PluginPanelItem{int Flags=PPIF_SELECTED;};
+ struct HostFallbackItem{uint32_t src_handle;proto::ObjectEntry src_stat;uint32_t dst_storage_id,dst_parent;std::string dst_name;uint64_t total_bytes=0,total_files=0;uint32_t approved_handle=0;PluginPanelItem* source_item=nullptr;};
+ struct DeviceCopyItem{uint32_t handle;proto::ObjectEntry stat;RecursiveStats rstats;std::string target_name;bool skip=false;std::optional<proto::ObjectEntry> overwrite;PluginPanelItem* source_item=nullptr;};
  struct DeviceCopyCtx{MTPPlugin* dst;std::vector<HostFallbackItem>* fallback;proto::Status* hard_err;bool move;uint32_t dst_storage,dst_parent;};
  bool Prepare(bool move,DeviceCopyItem& selected);
  RecursiveStats ComputeRecursiveStats(uint32_t,uint32_t){assert(false);}
@@ -143,16 +144,23 @@ int main(int argc,char** argv){
  std::vector<MTPPlugin::HostFallbackItem> fallback;auto err=proto::OkStatus();
  MTPPlugin::DeviceCopyCtx ctx{&p,&fallback,&err,false,1,0};
  MTPPlugin::DeviceCopyItem item{1,src,{3,1},"",false,dst};
+ MTPPlugin::PluginPanelItem row;item.source_item=&row;
  auto self=item;self.overwrite=src;
  auto move=ctx;move.move=true;move.dst_parent=src.parent;
  p._backend->supports_move=true;
  assert(p.MakeDeviceCopyMoveUnit(self,{3,1},move).execute(tr)==0);
  assert(p._backend->objects.at(1).name==src.name && fallback.empty());
+ assert(row.Flags==MTPPlugin::PPIF_SELECTED);
+ auto direct=item;direct.overwrite.reset();
+ auto directCtx=move;directCtx.dst_parent=101;
+ assert(p.MakeDeviceCopyMoveUnit(direct,{3,1},directCtx).execute(tr)==0);
+ assert(row.Flags==0 && p._backend->objects.at(1).parent==101);
+ p._backend->objects[1]=src;row.Flags=MTPPlugin::PPIF_SELECTED;
  p._backend->supports_move=false;
  auto unit=p.MakeDeviceCopyMoveUnit(item,{3,1},ctx);int rc=unit.execute(tr);
  printf("MTP Unsupported CopyObject: rc=%d fallback=%zu original_destination_exists=%d\n",rc,fallback.size(),int(p._backend->objects.count(2)));
  assert(rc==0 && fallback.size()==1 && p._backend->objects.count(2) && p._backend->objects.at(2).name==dst.name);
- assert(fallback.front().approved_handle==2);
+ assert(fallback.front().approved_handle==2 && fallback.front().source_item==&row && row.Flags==MTPPlugin::PPIF_SELECTED);
  // Both overwrite and free-name transfers must keep the requested name on fallback.
  for(bool moving:{false,true})for(bool conflict:{false,true}){
     if(conflict)p._backend->objects.at(2).name="b.txt";

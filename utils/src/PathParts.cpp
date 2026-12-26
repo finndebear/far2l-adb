@@ -3,24 +3,20 @@
 
 void PathParts::Traverse(const std::string &path)
 {
-	size_t i = size();
+	size_t keep = size();
 	StrExplode(*this, path, "/");
-	while (i < size()) {
-		if (operator[](i) == ".") {
-			erase(begin() + i);
-
-		} else if (operator[](i) == "..") {
-			erase(begin() + i);
-			if (i != 0) {
-				erase(begin() + i - 1);
-				--i;
-			} else {
-				fprintf(stderr, "PathParts::Traverse: impossible <..> in '%s'\n", path.c_str());
-			}
+	for (size_t i = keep; i < size(); ++i) {
+		auto &part = operator[](i);
+		if (part == ".") continue;
+		if (part == "..") {
+			if (keep) --keep;
+			else fprintf(stderr, "%s: impossible <..> in '%s'\n", __FUNCTION__, path.c_str());
 		} else {
-			++i;
+			if (keep != i) operator[](keep) = std::move(part);
+			++keep;
 		}
 	}
+	resize(keep);
 }
 
 bool PathParts::Starts(PathParts &root) const

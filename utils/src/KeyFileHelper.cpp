@@ -120,39 +120,48 @@ bool KeyFileReadHelper::Sections::Remove(const std::string &section)
 
 size_t KeyFileReadHelper::Sections::RemoveAt(const std::string &section)
 {
-	size_t out = 0;
-	for (auto it = _map.begin(); it != _map.end();) {
-		if (it->first.size() > section.size()
-				&& memcmp(it->first.c_str(), section.c_str(), section.size()) == 0) {
-			auto oit = FindInVec(it);
-			_ordered.erase(oit);
-			it = _map.erase(it);
-			++out;
-
-		} else {
-			++it;
-		}
-	}
-	return out;
-
+	const size_t previous = _ordered.size();
+	const auto cmp = _map.key_comp();
+	auto end = std::remove_if(_ordered.begin(), _ordered.end(), [&](Map::iterator it) {
+		if (it->first.size() <= section.size()) return false;
+		const auto prefix = it->first.substr(0, section.size());
+		if (cmp(prefix, section) || cmp(section, prefix)) return false;
+		_map.erase(it);
+		return true;
+	});
+	_ordered.erase(end, _ordered.end());
+	return previous - _ordered.size();
 }
 
-bool FN_NOINLINE KeyFileReadHelper::Sections::Rename(const std::string &section, const std::string &new_name)
+bool KeyFileReadHelper::Sections::Rename(const std::string &src, const std::string &dst,
+		const std::vector<std::string> &children)
 {
-	auto it = FindInMap(section);
-	if (it == _map.end())
-		return false;
+	// Check the whole subtree before changing any key. A case-only rename
+	// may find the source itself under the requested name.
+	std::map<std::string, IteratorsVec::iterator, KeyFileCmp> plan(_map.key_comp());
+	auto prepare = [&](const std::string &from, const std::string &to) {
+		auto it = FindInMap(from);
+		if (it == _map.end() || it->first == to) return true;
+		auto existing = FindInMap(to);
+		if (existing != _map.end() && existing != it) return false;
+		return plan.emplace(to, FindInVec(it)).second;
+	};
+	if (!prepare(src, dst)) return false;
+	for (const auto &child : children) {
+		if (!prepare(child, dst + child.substr(src.size()))) return false;
+	}
 
-//	if (section == new_name)
-//		return true;
-
-	auto oit = FindInVec(it);
-
-	auto ir = _map.emplace(new_name, KeyFileValues());
-	*oit = ir.first;
-	ir.first->second = std::move(it->second);
-	_map.erase(it);
-	return true;
+	// Reuse the nodes so no allocation or value assignment is needed once
+	// the rename starts. Keep the original enumeration slots.
+	const bool changed = !plan.empty();
+	while (!plan.empty()) {
+		auto change = plan.extract(plan.begin());
+		auto slot = change.mapped();
+		auto node = _map.extract(*slot);
+		node.key().swap(change.key());
+		*slot = _map.insert(std::move(node)).position;
+	}
+	return changed;
 }
 
 const KeyFileReadHelper::Sections::IteratorsVec &KeyFileReadHelper::Sections::Enumeration() const
@@ -758,6 +767,11 @@ bool KeyFileHelper::Save(bool only_if_dirty)
 
 		std::string content;
 		KFEscaping esc;
+		auto flush = [&] {
+			if (WriteAll(fd, content.c_str(), content.size()) != content.size())
+				throw std::runtime_error("write file failed");
+			content.clear();
+		};
 		for (const auto &si : _kf.Enumeration()) {
 			content+= '[';
 			content+= esc.EncodeSection(si->first);
@@ -769,20 +783,12 @@ bool KeyFileHelper::Save(bool only_if_dirty)
 				content+= '=';
 				content+= esc.EncodeValue(ki.second);
 				content+= '\n';
+				if (content.size() >= 0x10000) flush();
 			}
 			content+= '\n';
-
-			if (content.size() >= 0x10000) {
-				if (WriteAll(fd, content.c_str(), content.size()) != content.size()) {
-					throw std::runtime_error("write file failed");
-				}
-				content.clear();
-			}
+			if (content.size() >= 0x10000) flush();
 		}
-
-		if (WriteAll(fd, content.c_str(), content.size()) != content.size()) {
-			throw std::runtime_error("write file failed");
-		}
+		flush();
 
 		if (os_call_int(fsync, (int)fd) == -1) {
 			throw std::runtime_error("sync file failed");
@@ -937,19 +943,7 @@ void KeyFileHelper::RenameSection(const std::string &src, const std::string &dst
 		return;
 	}
 
-	if (_kf.Rename(src, dst)) {
+	if (_kf.Rename(src, dst, recursed ? EnumSectionsAt(src, true) : std::vector<std::string>{})) {
 		_dirty = true;
-	}
-
-	if (recursed) {
-		std::string subname;
-		const auto &subsections = EnumSectionsAt(src, true);
-		for (const auto &subsection : subsections) {
-			subname = subsection;
-			subname.replace(0, src.size(), dst);
-			if (_kf.Rename(subsection, subname)) {
-				_dirty = true;
-			}
-		}
 	}
 }

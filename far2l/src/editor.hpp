@@ -380,6 +380,7 @@ private:
 	void RememberWordWrapPreferredCellPos();
 	void DrawGutterMark(int logical_line, int y, int line_num_x1);
 	// void SetStringsTable();
+	void ShiftBlock(bool left);
 	void BlockLeft();
 	void BlockRight();
 	void DeleteVBlock();

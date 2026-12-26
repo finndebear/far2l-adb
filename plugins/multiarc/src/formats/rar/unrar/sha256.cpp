@@ -144,6 +144,7 @@ void sha256_done(sha256_context *ctx, byte *Digest)
   RawPutBE4(ctx->H[6], Digest + 24);
   RawPutBE4(ctx->H[7], Digest + 28);
 
+  /* Wipe variables */
   sha256_init(ctx);
 }
 
@@ -155,4 +156,3 @@ void sha256_get(const void *Data, size_t Size, byte *Digest)
   sha256_process(&ctx, Data, Size);
   sha256_done(&ctx, Digest);
 }
-

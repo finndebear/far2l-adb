@@ -14,7 +14,7 @@ class TTYInput
 
 	void PostCharEvent(wchar_t ch);
 
-	size_t BufTryDecodeUTF8();
+	size_t BufTryDecodeUTF8(size_t offset);
 
 	void OnBufUpdated(bool idle);
 

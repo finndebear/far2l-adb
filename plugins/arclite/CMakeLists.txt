@@ -48,7 +48,9 @@ target_include_directories(arclite PRIVATE
     ${CMAKE_SOURCE_DIR}/far2l/src/base
 )
 
-target_precompile_headers(arclite PRIVATE src/headers.hpp)
+if(COMMAND target_precompile_headers)
+    target_precompile_headers(arclite PRIVATE src/headers.hpp)
+endif()
 set_target_properties(arclite
     PROPERTIES
         LIBRARY_OUTPUT_DIRECTORY "${INSTALL_DIR}/Plugins/arclite/plug"

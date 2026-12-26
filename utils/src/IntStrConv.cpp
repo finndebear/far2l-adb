@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <stdio.h>
 #include <stdlib.h>
 #include <wchar.h>
@@ -37,56 +38,29 @@ char * _i64toa(int64_t i, char *a, int radix)
 
 wchar_t * _i64tow(int64_t i, wchar_t *w, int radix)
 {
-	int neg;
-	if (i==0) {
-		w[0] = '0';
-		w[1] = 0;
+	if (radix < 2 || radix > 36) {
+		*w = 0;
 		return w;
 	}
-
-	neg = i < 0;
-	if (neg) {
-		*w++ = '-';
-		i = -i;
+	wchar_t *digits = w;
+	uint64_t magnitude = static_cast<uint64_t>(i);
+	if (i < 0) {
+		*digits++ = L'-';
+		magnitude = 0 - magnitude;
 	}
-
-	for (int64_t j = i; j; j/= radix) ++w;
-	*w = 0;
-	for (; i; i/= radix) {
-		unsigned int d = i % radix;
-		--w;
-		if (d<=9) *w = d + '0';
-		else *w = d - 10 + 'a';
-	}
-
-	return neg ? w-1 : w;
+	wchar_t *end = digits;
+	do {
+		*end++ = L"0123456789abcdefghijklmnopqrstuvwxyz"[magnitude % radix];
+		magnitude /= radix;
+	} while (magnitude);
+	*end = 0;
+	std::reverse(digits, end);
+	return w;
 }
-
 
 wchar_t * _itow(int i, wchar_t *w, int radix)
 {
-	int neg;
-	if (i==0) {
-		w[0] = '0';
-		w[1] = 0;
-		return w;
-	}
-	neg = i<0;
-	if (neg) {
-		*w++ = '-';
-		i = -i;
-	}
-
-	for (int j = i; j; j/= radix) ++w;
-	*w = 0;
-	for (; i; i/= radix) {
-		unsigned int d = i % radix;
-		--w;
-		if (d<=9) *w = d + '0';
-		else *w = d - 10 + 'a';
-	}
-
-	return neg ? w-1 : w;
+	return _i64tow(i, w, radix);
 }
 
 }
@@ -130,15 +104,12 @@ unsigned long long DecToULongLong(const char *str, size_t maxlen, size_t *pos)
 
 long long DecToLongLong(const char *str, size_t maxlen, size_t *pos)
 {
-	const bool minus = maxlen && *str == '-';
-	long long out = DecToULongLong(minus ? str + 1 : str, minus ? maxlen - 1 : maxlen, pos);
-	if (minus) {
-		if (pos) {
-			++*pos;
-		}
-		out = -out;
-	}
-	return out;
+	size_t i = pos ? *pos : 0;
+	const bool minus = i < maxlen && str[i] == '-';
+	if (minus) ++i;
+	const auto value = DecToULongLong(str, maxlen, &i);
+	if (pos) *pos = i;
+	return static_cast<long long>(minus ? 0ULL - value : value);
 }
 
 NumberKind ClassifyNumberStr(const char *str)

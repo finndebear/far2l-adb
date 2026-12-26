@@ -64,7 +64,7 @@ protected:
 		KeyFileValues *Ensure(const std::string &section);
 		bool Remove(const std::string &section);
 		size_t RemoveAt(const std::string &section);
-		bool Rename(const std::string &section, const std::string &new_name);
+		bool Rename(const std::string &src, const std::string &dst, const std::vector<std::string> &children);
 		const IteratorsVec &Enumeration() const;
 	} _kf;
 
@@ -121,5 +121,6 @@ public:
 	bool RemoveSection(const std::string &section);
 	size_t RemoveSectionsAt(const std::string &parent_section);
 	void RemoveKey(const std::string &section, const std::string &name);
+	// A conflict with another section leaves the entire rename unapplied.
 	void RenameSection(const std::string &src, const std::string &dst, bool recursed);
 };

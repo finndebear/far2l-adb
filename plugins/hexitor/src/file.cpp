@@ -18,6 +18,12 @@
  **************************************************************************/
 
 #include "file.h"
+#include <ScopeHelpers.h>
+#include <StagedFile.h>
+#include <algorithm>
+#include <fcntl.h>
+#include <filesystem>
+#include <unistd.h>
 #include <vector>
 
 file::file()
@@ -120,18 +126,27 @@ DWORD file::save(const map<UINT64, BYTE>& upd_data)
 	assert(_handle != INVALID_HANDLE_VALUE);
 	assert(_rw_mode);
 
-	DWORD rc = ERROR_SUCCESS;
-
-	for (map<UINT64, BYTE>::const_iterator it = upd_data.begin(); rc == ERROR_SUCCESS && it != upd_data.end(); ++it) {
-		rc = set_position(it->first);
-		if (rc == ERROR_SUCCESS) {
-			DWORD bytes_written = 0;
-			if (!WriteFile(_handle, &it->second, 1, &bytes_written, nullptr))
-				rc = GetLastError();
+	BYTE buffer[4096];
+	for (auto it = upd_data.begin(); it != upd_data.end();) {
+		const UINT64 start = it->first;
+		const DWORD rc = set_position(start);
+		if (rc != ERROR_SUCCESS) return rc;
+		DWORD count = 0;
+		do {
+			buffer[count++] = it->second;
+			++it;
+		} while (it != upd_data.end() && count < sizeof(buffer) && it->first - start == count);
+		for (DWORD offset = 0; offset < count;) {
+			DWORD written = 0;
+			if (!WriteFile(_handle, buffer + offset, count - offset, &written, nullptr)) {
+				const DWORD error = GetLastError();
+				return error ? error : ERROR_WRITE_FAULT;
+			}
+			if (!written || written > count - offset) return ERROR_WRITE_FAULT;
+			offset += written;
 		}
 	}
-
-	return rc;
+	return ERROR_SUCCESS;
 }
 
 
@@ -140,59 +155,85 @@ DWORD file::save_as(const wchar_t* file_name, const map<UINT64, BYTE>& upd_data,
 	assert(file_name && *file_name);
 	assert(_handle != INVALID_HANDLE_VALUE);
 
-	//assert(wcsicmp(file_name, _name.c_str()) != 0);
+	// Compare against the open file, even if its original name has changed.
+	struct stat source{}, target{};
+	const int source_fd = WINPORT(GetFileDescriptor)(_handle);
+	if (fstat(source_fd, &source) != 0)
+		return errno;
+	if (source.st_size < 0 || static_cast<UINT64>(source.st_size) != _size)
+		return EIO;
+	if (!upd_data.empty() && upd_data.rbegin()->first >= _size)
+		return ERROR_INVALID_PARAMETER;
 
-	DWORD rc = ERROR_SUCCESS;
-	/*
-	if (!CopyFileEx(_name.c_str(), file_name, progress_routine, data, nullptr, 0))
-		rc = GetLastError();
-	*/
-	LARGE_INTEGER file_size;
-	if( !GetFileSizeEx(_handle, &file_size) )
-		return GetLastError();
-	HANDLE fo = CreateFile(file_name, GENERIC_WRITE,
-						FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, CREATE_ALWAYS,	//&sa
-						FILE_FLAG_SEQUENTIAL_SCAN, NULL);
-	if( fo == INVALID_HANDLE_VALUE )
-		return GetLastError();
-	SetFilePointer(_handle, 0, NULL, FILE_BEGIN);
-	LARGE_INTEGER copied = {0};
-	std::vector<unsigned char> buf(4096);
-	DWORD nb=0;
-	while( (rc == ERROR_SUCCESS) && (copied.QuadPart < file_size.QuadPart) ){
-		if( progress_routine && progress_routine({}, copied, {}, {}, 0, 0, nullptr, nullptr, data) == PROGRESS_CANCEL ){
-			rc = ERROR_WRITE_FAULT;
-			break;
-		}
-		if( ReadFile(_handle, buf.data(), buf.size(), &nb, NULL) )
-		{
-			if( WriteFile(fo, buf.data(), nb, &nb, NULL) )
-				copied.QuadPart += nb;
-			else
-				rc = GetLastError();
-		}
-		else
-			rc = GetLastError();
-	};
-	CloseHandle(fo);
-	if( rc != ERROR_SUCCESS ){
-		DeleteFile(file_name);
-		return rc;
+	std::error_code ec;
+	const auto destination = std::filesystem::absolute(Wide2MB(file_name), ec).string();
+	if (ec) return ec.value();
+	ApprovedDestination approved;
+	if (lstat(destination.c_str(), &target) == 0) {
+		if (!S_ISREG(target.st_mode) ||
+				(source.st_dev == target.st_dev && source.st_ino == target.st_ino))
+			return ERROR_INVALID_PARAMETER;
+		if (access(destination.c_str(), W_OK) != 0)
+			return errno;
+		approved = ApprovedDestination(target);
+	} else if (errno != ENOENT) {
+		return errno;
 	}
 
-	file new_instance;
-	rc = new_instance.open(file_name);
-	if (rc == ERROR_SUCCESS) {
-		close();
-		_handle = new_instance._handle;
-		_size = new_instance._size;
-		_name = new_instance._name;
-		_rw_mode = new_instance._rw_mode;
-		new_instance._handle = INVALID_HANDLE_VALUE;
-		rc = save(upd_data);
+	StagedFile stage(destination, approved);
+	if (!stage) return errno;
+	FDScope out(stage.Path().c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+	if (!out.Valid()) return errno;
+	const DWORD rc = set_position(0);
+	if (rc != ERROR_SUCCESS) return rc;
+
+	// Apply the edits while copying. Only the private file can be partial.
+	auto edit = upd_data.begin();
+	LARGE_INTEGER copied{};
+	BYTE buffer[4096];
+	while (copied.QuadPart < source.st_size) {
+		if (progress_routine && progress_routine({}, copied, {}, {}, 0, 0, nullptr, nullptr, data) == PROGRESS_CANCEL)
+			return ERROR_CANCELLED;
+
+		const UINT64 offset = copied.QuadPart;
+		const DWORD requested = static_cast<DWORD>(std::min<UINT64>(sizeof(buffer), _size - offset));
+		DWORD count = 0;
+		if (!ReadFile(_handle, buffer, requested, &count, nullptr))
+			return GetLastError();
+		if (!count) return EIO;
+		while (edit != upd_data.end() && edit->first < offset + count) {
+			buffer[edit->first - offset] = edit->second;
+			++edit;
+		}
+		if (WriteAll(out, buffer, count) != count)
+			return errno ? errno : ERROR_WRITE_FAULT;
+		copied.QuadPart += count;
 	}
 
-	return rc;
+	if (approved.exists) {
+		struct stat staged{};
+		if (fstat(out, &staged) != 0) return errno;
+		if ((target.st_uid != staged.st_uid || target.st_gid != staged.st_gid)
+				&& fchown(out, target.st_uid, target.st_gid) != 0)
+			return errno;
+		if (fchmod(out, target.st_mode & 0777) != 0) return errno;
+	}
+	if (fsync(out) != 0 || ::close(out.Detach()) != 0)
+		return errno;
+
+	// Open before publication so a failed reopen also leaves the editor and
+	// destination unchanged. The open handle follows the rename.
+	file replacement;
+	const DWORD opened = replacement.open(StrMB2Wide(stage.Path()).c_str());
+	if (opened != ERROR_SUCCESS) return opened;
+	replacement._name = file_name;
+	if (!stage.Publish()) return errno;
+
+	_name.swap(replacement._name);
+	std::swap(_handle, replacement._handle);
+	_rw_mode = replacement._rw_mode;
+	_size = replacement._size;
+	return ERROR_SUCCESS;
 }
 
 

@@ -24,6 +24,10 @@ int main(int argc, char **argv) {
     assert(!symlink("file", "src/sub/link"));
     assert(source.Capture("src") == ENOTSUP);
     assert(!unlink("src/sub/link"));
+    assert(!link("src/sub/file","src/second"));
+    assert(source.Capture("src") == ENOTSUP);
+    assert(!access("src/sub/file", F_OK) && !access("src/second", F_OK));
+    assert(!unlink("src/second"));
     assert(!source.Capture("src") && !source.RemoveTransferred());
     assert(access("src", F_OK) != 0 && errno == ENOENT);
 }

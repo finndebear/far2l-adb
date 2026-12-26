@@ -427,6 +427,30 @@ int History::Select(VMenu &HistoryMenu, int Height, Dialog *Dlg, FARString &strS
    8 - F3 / Ctr-F10 (command history): GoTo Dir / Run-up
    9 - Ctrl-F10 (view/edit history): jump in panel to directory & file
 */
+static void MakeCommandLocation(FARString &strStr, const FARString &directory, FARString &command)
+{
+	bool b1, b2;
+	size_t p1 = 0, p2;
+	FARString tmp;
+	// directory
+	strStr = directory;
+	// try get filename from command
+	strStr+= L'\n';
+	b1 = command.Pos(p1, L"./"); // not need ./ from start of command filename
+	p2 = b1 ? p1 : -1;
+	do {
+		b2 = command.Pos(p2, L' ', p2+1); // assume that in command filename end by first space
+	} while(b2 && p2>0 && command.SubStr(p2-1,1) == L'\\'); // ignore escaping "\ "
+	if( b1 || b2 )
+		tmp = command.SubStr(
+			!b1 || (b2 && p1+2>=p2) ? 0 : p1+2,
+			b2 && p2>p1 ? p2-(b1 ? p1+2 : 0) : -1);
+	else
+		tmp = command; // all command has not ./ and spaces
+	UnEscapeSpace(tmp);
+	strStr+= tmp;
+}
+
 int History::ProcessMenu(FARString &strStr, const wchar_t *Title, VMenu &HistoryMenu, int Height, int &Type,
 		Dialog *Dlg)
 {
@@ -716,26 +740,7 @@ int History::ProcessMenu(FARString &strStr, const wchar_t *Title, VMenu &History
 							switch (i) {
 								case 1: // ToDir
 								case 2: // Run-up
-									bool b1, b2;
-									size_t p1 = 0, p2;
-									FARString tmp;
-									// directory
-									strStr = CurrentRecord->strExtra;
-									// try get filename from command
-									strStr+= L'\n';
-									b1 = CurrentRecord->strName.Pos(p1, L"./"); // not need ./ from start of command filename
-									p2 = b1 ? p1 : -1;
-									do {
-										b2 = CurrentRecord->strName.Pos(p2, L' ', p2+1); // assume that in command filename end by first space
-									} while(b2 && p2>0 && CurrentRecord->strName.SubStr(p2-1,1) == L'\\'); // ignore escaping "\ "
-									if( b1 || b2 )
-										tmp = CurrentRecord->strName.SubStr(
-											!b1 || (b2 && p1+2>=p2) ? 0 : p1+2,
-											b2 && p2>p1 ? p2-(b1 ? p1+2 : 0) : -1);
-									else
-										tmp = CurrentRecord->strName; // all command has not ./ and spaces
-									UnEscapeSpace(tmp);
-									strStr+= tmp;
+									MakeCommandLocation(strStr, CurrentRecord->strExtra, CurrentRecord->strName);
 									if (i==2) { // Run-up
 										// command to command line
 										strStr+= L'\n';
@@ -876,26 +881,7 @@ int History::ProcessMenu(FARString &strStr, const wchar_t *Title, VMenu &History
 				}
 				case KEY_CTRLF10: {
 					if (TypeHistory == HISTORYTYPE_CMD && CurrentRecord && !CurrentRecord->strExtra.IsEmpty() ) {
-						bool b1, b2;
-						size_t p1 = 0, p2;
-						FARString tmp;
-						// directory
-						strStr = CurrentRecord->strExtra;
-						// try get filename from command
-						strStr+= L'\n';
-						b1 = CurrentRecord->strName.Pos(p1, L"./"); // not need ./ from start of command filename
-						p2 = b1 ? p1 : -1;
-						do {
-							b2 = CurrentRecord->strName.Pos(p2, L' ', p2+1); // assume that in command filename end by first space
-						} while(b2 && p2>0 && CurrentRecord->strName.SubStr(p2-1,1) == L'\\'); // ignore escaping "\ "
-						if( b1 || b2 )
-							tmp = CurrentRecord->strName.SubStr(
-								!b1 || (b2 && p1+2>=p2) ? 0 : p1+2,
-								b2 && p2>p1 ? p2-(b1 ? p1+2 : 0) : -1);
-						else
-							tmp = CurrentRecord->strName; // all command has not ./ and spaces
-						UnEscapeSpace(tmp);
-						strStr+= tmp;
+						MakeCommandLocation(strStr, CurrentRecord->strExtra, CurrentRecord->strName);
 						Type = CurrentRecord->Type;
 						return 8; // for command is equivalent to Go To Directory
 					}

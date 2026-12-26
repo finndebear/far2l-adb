@@ -317,27 +317,10 @@ void ShellOptions(int LastCommand, MOUSE_EVENT_RECORD *MouseEvent)
 		{L"",                             LIF_SEPARATOR, 0          },
 		{Msg::MenuSaveSetup,              0,             KEY_SHIFTF9}
 	};
-	MenuDataEx RightMenu[] = {
-		{Msg::MenuBriefView,        LIF_SELECTED,  KEY_CTRL1  },
-		{Msg::MenuMediumView,       0,             KEY_CTRL2  },
-		{Msg::MenuFullView,         0,             KEY_CTRL3  },
-		{Msg::MenuWideView,         0,             KEY_CTRL4  },
-		{Msg::MenuDetailedView,     0,             KEY_CTRL5  },
-		{Msg::MenuDizView,          0,             KEY_CTRL6  },
-		{Msg::MenuLongDizView,      0,             KEY_CTRL7  },
-		{Msg::MenuOwnersView,       0,             KEY_CTRL8  },
-		{Msg::MenuLinksView,        0,             KEY_CTRL9  },
-		{Msg::MenuAlternativeView,  0,             KEY_CTRL0  },
-		{L"",                       LIF_SEPARATOR, 0          },
-		{Msg::MenuInfoPanel,        0,             KEY_CTRLL  },
-		{Msg::MenuTreePanel,        0,             KEY_CTRLT  },
-		{Msg::MenuQuickView,        0,             KEY_CTRLQ  },
-		{L"",                       LIF_SEPARATOR, 0          },
-		{Msg::MenuSortModes,        0,             KEY_CTRLF12},
-		{Msg::MenuTogglePanelRight, 0,             KEY_CTRLF2 },
-		{Msg::MenuReread,           0,             KEY_CTRLR  },
-		{Msg::MenuChangeDriveRight, 0,             KEY_ALTF2  }
-	};
+	MenuDataEx RightMenu[ARRAYSIZE(LeftMenu)];
+	std::copy_n(LeftMenu, ARRAYSIZE(LeftMenu), RightMenu);
+	RightMenu[MENU_LEFT_TOGGLEPANEL] = MenuDataEx{Msg::MenuTogglePanelRight, 0, KEY_CTRLF2};
+	RightMenu[MENU_LEFT_CHANGEDRIVE] = MenuDataEx{Msg::MenuChangeDriveRight, 0, KEY_ALTF2};
 	HMenuData MainMenu[] = {
 		{Msg::MenuLeftTitle,     1, LeftMenu,    ARRAYSIZE(LeftMenu),    L"LeftRightMenu"},
 		{Msg::MenuFilesTitle,    0, FilesMenu,   ARRAYSIZE(FilesMenu),   L"FilesMenu"    },

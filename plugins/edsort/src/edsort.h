@@ -1,3 +1,4 @@
+#include "common.h"
 #include "farapi.h"
 #include "fardialog.h"
 

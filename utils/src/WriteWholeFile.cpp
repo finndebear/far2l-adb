@@ -1,4 +1,5 @@
 #include <fcntl.h>
+#include <unistd.h>
 #include "utils.h"
 #include "ScopeHelpers.h"
 
@@ -8,7 +9,8 @@ bool WriteWholeFile(const char *path, const void *content, size_t length, unsign
 	if (!fd.Valid())
 		return false;
 
-	return WriteAll(fd, content, length, 0x100000) == length;
+	if (WriteAll(fd, content, length, 0x100000) != length) return false;
+	return close(fd.Detach()) == 0;
 }
 
 bool WriteWholeFile(const char *path, const std::string &content, unsigned int mode)

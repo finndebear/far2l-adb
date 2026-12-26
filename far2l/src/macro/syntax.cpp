@@ -1836,15 +1836,17 @@ int __parseMacroString(DWORD *&CurMacroBuffer, int &CurMacroBufferSize, const wc
 			break;
 
 		// код найден, добавим этот код в буфер последовательности.
-		CurMacro_Buffer = (DWORD *)realloc(CurMacro_Buffer,
+		auto *grown = (DWORD *)realloc(CurMacro_Buffer,
 				sizeof(*CurMacro_Buffer) * (CurMacroBufferSize + Size + SizeVarName));
 
-		if (!CurMacro_Buffer) {
+		if (!grown) {
+			free(CurMacro_Buffer);
 			CurMacroBuffer = nullptr;
 			CurMacroBufferSize = 0;
 			free(dwExprBuff);
 			return FALSE;
 		}
+		CurMacro_Buffer = grown;
 
 		switch (KeyCode) {
 			case MCODE_OP_PLAINTEXT: {
@@ -1987,15 +1989,16 @@ int __parseMacroString(DWORD *&CurMacroBuffer, int &CurMacroBufferSize, const wc
 	}	// END for (;;)
 
 	if (CurMacroBufferSize == 1) {
-		CurMacro_Buffer =
-				(DWORD *)realloc(CurMacro_Buffer, sizeof(*CurMacro_Buffer) * (CurMacroBufferSize + 1));
+		auto *grown = (DWORD *)realloc(CurMacro_Buffer, sizeof(*CurMacro_Buffer) * (CurMacroBufferSize + 1));
 
-		if (!CurMacro_Buffer) {
+		if (!grown) {
+			free(CurMacro_Buffer);
 			CurMacroBuffer = nullptr;
 			CurMacroBufferSize = 0;
 			free(dwExprBuff);
 			return FALSE;
 		}
+		CurMacro_Buffer = grown;
 
 		CurMacro_Buffer[CurMacroBufferSize] = MCODE_OP_NOP;
 		CurMacroBufferSize++;

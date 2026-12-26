@@ -2293,7 +2293,8 @@ void VMenu::AssignHighlights(int Reverse)
 		std::reverse(ShuffledItem.begin(), ShuffledItem.end());
 	UsedChars Used;
 	// проверка заданных хоткеев
-	for (size_t I = 0; I < ShuffledItem.size();) {
+	size_t pending = 0;
+	for (size_t I = 0; I < ShuffledItem.size(); ++I) {
 		MenuItemEx *ItemI = ShuffledItem[I];
 		wchar_t Ch = 0;
 		const int ScanPos = std::max(ItemI->PrefixLen,
@@ -2316,10 +2317,11 @@ void VMenu::AssignHighlights(int Reverse)
 
 		if (Ch && Used.Set(Ch)) {
 			ItemI->AmpPos = static_cast<short>(ChPtr - Name) + static_cast<short>(ScanPos);
-			ShuffledItem.erase(ShuffledItem.begin() + I);
-		} else
-			++I;
+		} else {
+			ShuffledItem[pending++] = ItemI;
+		}
 	}
+	ShuffledItem.resize(pending);
 
 	// Two attempts: 1st try to assign hotkeys on list in initial order, but if _few_ items
 	// failed to set hotkeys - then retry with giving them more priority.

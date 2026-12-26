@@ -10,6 +10,12 @@
 #include <functional>
 #include <initializer_list>
 
+#ifdef _FAR_NO_NAMELESS_UNIONS
+#define DIALOG_PARAM(item) ((item).Param)
+#else
+#define DIALOG_PARAM(item) (item)
+#endif
+
 namespace fardialog {
 
 class Sizer;
@@ -191,7 +197,7 @@ public:
 	TClass &inst;
 	TCall cb;
     DialogTemplate(
-		const wchar_t *title_, 
+		const wchar_t *title_,
 		const wchar_t *helptopic_,
 		int flags_,
 		TClass &inst_,
@@ -460,7 +466,7 @@ public:
 
 	void makeItem(Dialog *dlg, int& no) override {
         Element::makeItem(dlg, no);
-        dlg->fdi[no-1].Param.Mask = mask;
+        DIALOG_PARAM(dlg->fdi[no-1]).Mask = mask;
     };
 };
 
@@ -502,7 +508,7 @@ public:
 
     void makeItem(Dialog *dlg, int& no) override {
         Element::makeItem(dlg, no);
-        dlg->fdi[no-1].Param.Selected = checked ? 1:0;
+        DIALOG_PARAM(dlg->fdi[no-1]).Selected = checked ? 1:0;
     };
 
 	void write(Screen& scr) override {
@@ -529,7 +535,7 @@ public:
 
     void makeItem(Dialog *dlg, int& no) override {
         Element::makeItem(dlg, no);
-        dlg->fdi[no-1].Param.Selected = selected ? 1:0;
+        DIALOG_PARAM(dlg->fdi[no-1]).Selected = selected ? 1:0;
     };
 
 	void write(Screen& scr) override {
@@ -562,7 +568,7 @@ public:
 
     void makeItem(Dialog *dlg, int& no) override {
         Element::makeItem(dlg, no);
-        dlg->fdi[no-1].Param.ListItems = &items;
+        DIALOG_PARAM(dlg->fdi[no-1]).ListItems = &items;
     };
 
 	void write(Screen& scr) override {
@@ -597,7 +603,7 @@ public:
 
     void makeItem(Dialog *dlg, int& no) override {
         Element::makeItem(dlg, no);
-        dlg->fdi[no-1].Param.ListItems = &items;
+        DIALOG_PARAM(dlg->fdi[no-1]).ListItems = &items;
     };
 
 	void write(Screen& scr) override {
@@ -731,4 +737,5 @@ public:
 
 }
 
+#undef DIALOG_PARAM
 #endif // DEF_566a6762_7506_4984_8949_49c7636a43e8

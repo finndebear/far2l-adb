@@ -1,11 +1,10 @@
 ALLGOHERE := $(wildcard *.go)
 
-../far2l-smoke: $(ALLGOHERE)
-	go get far2l-smoke
+../far2l-smoke: $(ALLGOHERE) go.mod go.sum
 	echo PREPARE: downloading modules
 	go mod download
 	echo PREPARE: building
-	go build -o ../far2l-smoke
+	go build -mod=readonly -o ../far2l-smoke
 	echo PREPARE: done
 	
 clean:

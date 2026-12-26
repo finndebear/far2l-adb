@@ -29,7 +29,7 @@ static std::string StringUnescape(const std::string &str)
 		if (str[i] == '\\' && i + 1 < str.size()) {
 			++i;
 			switch (str[i]) {
-				case 0: out.append(1, (char)0); break;
+				case '0': out.append(1, (char)0); break;
 				case 't':  out+= '\t'; break;
 				case 'r':  out+= '\r'; break;
 				case 'n':  out+= '\n'; break;

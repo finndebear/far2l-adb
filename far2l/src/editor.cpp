@@ -6869,10 +6869,13 @@ void Editor::SetStringsTable()
 }
 */
 
-void Editor::BlockLeft()
+void Editor::BlockLeft() { ShiftBlock(true); }
+void Editor::BlockRight() { ShiftBlock(false); }
+
+void Editor::ShiftBlock(bool left)
 {
 	if (VBlockStart) {
-		VBlockShift(TRUE);
+		VBlockShift(left);
 		return;
 	}
 
@@ -6905,75 +6908,31 @@ void Editor::BlockLeft()
 		if (Sel.Start == -1)
 			break;
 
-		CurPtr->GetString(strTmp);
+		if (left) {
+			CurPtr->GetString(strTmp);
 
-		const wchar_t CurFront = strTmp.empty() ? 0 : strTmp.front();
+			const wchar_t CurFront = strTmp.empty() ? 0 : strTmp.front();
 
-		if (CurFront == L' ') {
-			strTmp.erase(0, 1);
-		} else if (CurFront == L'\t') {
-			strTmp.replace(0, 1, EdOpt.TabSize - 1, L' ');
-		}
+			if (CurFront == L' ') {
+				strTmp.erase(0, 1);
+			} else if (CurFront == L'\t') {
+				strTmp.replace(0, 1, EdOpt.TabSize - 1, L' ');
+			}
 
-		if ((Sel.End == -1 || Sel.End > Sel.Start) && IsSpace(CurFront)) {
-			strTmp+= CurPtr->GetEOL();
-			// EOL? - CurLine->GetEOL() GlobalEOL ""
-			AddUndoData(UNDO_EDIT, LineNum, 0, CurPtr);
-			const int CurPos = CurPtr->GetCurPos();
-			CurPtr->SetBinaryString(strTmp.data(), strTmp.size());
-			CurPtr->SetCurPos(CurPos > 0 ? CurPos - 1 : CurPos);
+			if ((Sel.End == -1 || Sel.End > Sel.Start) && IsSpace(CurFront)) {
+				strTmp+= CurPtr->GetEOL();
+				// EOL? - CurLine->GetEOL() GlobalEOL ""
+				AddUndoData(UNDO_EDIT, LineNum, 0, CurPtr);
+				const int CurPos = CurPtr->GetCurPos();
+				CurPtr->SetBinaryString(strTmp.data(), strTmp.size());
+				CurPtr->SetCurPos(CurPos > 0 ? CurPos - 1 : CurPos);
 
-			if (!MoveLine)
-				CurPtr->Select(Sel.Start > 0 ? Sel.Start - 1 : Sel.Start, Sel.End > 0 ? Sel.End - 1 : Sel.End);
+				if (!MoveLine)
+					CurPtr->Select(Sel.Start > 0 ? Sel.Start - 1 : Sel.Start, Sel.End > 0 ? Sel.End - 1 : Sel.End);
 
-			TextChanged(1);
-		}
-
-		CurPtr = CurPtr->m_next;
-		LineNum++;
-		MoveLine = 0;
-	}
-
-	AddUndoData(UNDO_END);
-}
-
-void Editor::BlockRight()
-{
-	if (VBlockStart) {
-		VBlockShift(FALSE);
-		return;
-	}
-
-	Edit *CurPtr = BlockStart;
-	int LineNum = BlockStartLine;
-	/*
-		$ 14.02.2001 VVM
-		+ При отсутствии блока AltU/AltI сдвигают текущую строчку
-	*/
-	int MoveLine = 0;
-
-	if (!CurPtr) {
-		MoveLine = 1;
-		CurPtr = CurLine;
-		LineNum = NumLine;
-	}
-
-	AddUndoData(UNDO_BEGIN);
-
-	while (CurPtr) {
-		auto Sel = CurPtr->GetSelection();
-
-		/*
-			$ 14.02.2001 VVM
-			+ Блока нет - сделаем его искусственно
-		*/
-		if (MoveLine)
-			Sel = {0, -1};
-
-		if (Sel.Start == -1)
-			break;
-
-		if (Sel.End == -1 || Sel.End > Sel.Start) {
+				TextChanged(1);
+			}
+		} else if (Sel.End == -1 || Sel.End > Sel.Start) {
 			AddUndoData(UNDO_EDIT, LineNum, 0, CurPtr);
 			int CurPos = CurPtr->GetCurPos();
 

@@ -30,24 +30,23 @@ class ThreadedWorkQueue
 	friend class ThreadedWorker;
 	std::mutex _mtx;
 	std::condition_variable _cond;
-	std::deque<IThreadedWorkItem *> _backlog;
-	std::map<size_t, IThreadedWorkItem *> _done; // first is sequence number to keep ordering
+	struct Slot {
+		IThreadedWorkItem *item;
+		bool done = false;
+	};
+	std::list<Slot> _items; // nodes allocated by the producer, in submission order
+	std::list<Slot>::iterator _next = _items.end();
 	std::list<ThreadedWorker> _workers;
 	const size_t _threads_count; // maximum parallel workers count
-	volatile int _working = 0;
-	volatile bool _stopping = false;
-	volatile bool _notify_on_done = false;
-	size_t _done_counter = 0;
-	size_t _finalized_counter = 0;
-	size_t _backlog_waits = 0;
+	size_t _working = 0;
+	bool _stopping = false;
 
 	void WorkerThreadProc();
 
-	struct OrderedItemsDestroyer : std::vector<IThreadedWorkItem *>
+	struct OrderedItemsDestroyer : std::list<Slot>
 	{
 		~OrderedItemsDestroyer();
 	};
-
 	void FetchOrderedDoneItems(OrderedItemsDestroyer &result);
 
 public:
@@ -61,9 +60,8 @@ public:
 	virtual ~ThreadedWorkQueue();
 
 	/// Queues item for processing, don't use <twi> directly after it being queued.
-	/// If pending items count >= than <backlog_limit> then <twi> is processed synchronously.
-	/// <backlog_limit> defaulted to 2 * threads_count.
-	/// Also it invokes CompleteProc() of already processed items and destroys them.
+	/// Bound outstanding work, including results waiting for earlier items.
+	/// A zero limit waits for the submitted item. Default: 2 * threads_count.
 	void Queue(IThreadedWorkItem *twi, size_t backlog_limit = (size_t)-1);
 
 	/// Waits for dispatch of all pending items, invoke before d-tor to make sure all items processed.

@@ -2153,10 +2153,10 @@ static bool itowFunc(const TMacroFunction *)
 	VMStack.Pop(N);
 
 	if (N.isInteger()) {
-		wchar_t value[65];
+		wchar_t value[66];
 		int Radix = (int)R.toInteger();
 
-		if (!Radix)
+		if (Radix < 2 || Radix > 36)
 			Radix = 10;
 
 		Ret = true;

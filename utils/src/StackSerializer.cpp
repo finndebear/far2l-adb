@@ -103,6 +103,7 @@ void StackSerializer::PopStr(std::string &str)
 {
 	uint32_t str_sz = 0;
 	PopNum(str_sz);
+	if (str_sz > _data.size()) throw std::range_error("StackSerializer::PopStr: truncated");
 	str.resize(str_sz);
 	if (str_sz)
 		Pop(&str[0], str_sz);

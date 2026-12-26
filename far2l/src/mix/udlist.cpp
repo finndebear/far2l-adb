@@ -190,23 +190,13 @@ bool UserDefinedList::Set(const wchar_t *List, bool AddToList)
 
 					if (item.Str) {
 						if (PackAsterisks) {
-							int i = 0;
-							bool lastAsterisk = false;
-
-							while (i < Length) {
-								if (item.Str[i] == L'*') {
-									if (!lastAsterisk)
-										lastAsterisk = true;
-									else {
-										wmemcpy(item.Str + i, item.Str + i + 1,
-												StrLength(item.Str + i + 1) + 1);
-										--i;
-									}
-								} else
-									lastAsterisk = false;
-
-								++i;
+							int kept = 0;
+							for (int i = 0; i < Length; ++i) {
+								if (item.Str[i] == L'*' && kept && item.Str[kept - 1] == L'*') continue;
+								item.Str[kept++] = item.Str[i];
 							}
+							item.Str[kept] = 0;
+							Length = kept;
 						}
 
 						if (AddAsterisk && !FindAnyOfChars(item.Str, "?*.")) {

@@ -292,7 +292,7 @@ docker run -it far2l
 * `libicu-dev` (_optional_ - needed if using non-default ICU_MODE, see `-DICU_MODE` command line option)
 * `python3-dev` (_optional_ - needed for **python plugins** support, see `-DPYTHON` command line option)
 * `python3-cffi` (_optional_ - needed for **python plugins** support, see `-DPYTHON` command line option)
-* `cmake` ( >= 3.5.0 )
+* `cmake` ( >= 3.13 )
 * `pkg-config`
 * `g++`
 * `git` (needed for downloading source code)

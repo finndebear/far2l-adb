@@ -4,6 +4,10 @@
 #include "AlignMix.icpp"
 
 #include <utils.h>
+#include <climits>
+#include <string>
+#include <vector>
+#include <stdexcept>
 #include <KeyFileHelper.h>
 
 #define INI_LOCATION InMyConfig("plugins/align/config.ini")
@@ -19,7 +23,30 @@
 
 static void ReformatBlock(int RightMargin, int SmartMode, int Justify);
 static void JustifyBlock(int RightMargin);
-static int JustifyString(int RightMargin, struct EditorSetString &ess);
+using Line = std::basic_string<TCHAR>;
+
+static void JustifyLine(Line& line, int width)
+{
+	if (line.size() >= size_t(width)) return;
+	size_t gaps = 0;
+	for (size_t i = 1; i < line.size(); ++i)
+		if (line[i-1] != _T(' ') && line[i] == _T(' ')) ++gaps;
+	if (!gaps) return;
+
+	size_t spaces = width - line.size();
+	Line result;
+	result.reserve(width);
+	for (size_t i = 0; i < line.size(); ++i) {
+		if (i && line[i-1] != _T(' ') && line[i] == _T(' ')) {
+			const auto extra = spaces / gaps + (spaces % gaps != 0);
+			result.append(extra, _T(' '));
+			spaces -= extra;
+			--gaps;
+		}
+		result.push_back(line[i]);
+	}
+	line.swap(result);
+}
 
 SHAREDSYMBOL int WINAPI EXP_NAME(GetMinFarVersion)()
 {
@@ -96,78 +123,83 @@ done:
 	return (INVALID_HANDLE_VALUE);
 }
 
-void ReformatBlock(int RightMargin, int SmartMode, int Justify)
+static void ReplaceBlock(const EditorInfo& ei, int count, const std::vector<Line>& lines)
 {
-	EditorInfo ei;
-	Info.EditorControl(ECTL_GETINFO, &ei);
-
-	if (ei.BlockType != BTYPE_STREAM || RightMargin < 1)
-		return;
-
-	struct EditorSetPosition esp;
-	memset(&esp, -1, sizeof(esp));
-	esp.CurLine = ei.BlockStartLine;
-	esp.CurPos = 0;
-	Info.EditorControl(ECTL_SETPOSITION, &esp);
-
-	TCHAR *TotalString = NULL;
-	int TotalLength = 0, IndentSize = 0x7fffffff;
-
-	while (1) {
-		struct EditorGetString egs;
-		egs.StringNumber = -1;
-		if (!Info.EditorControl(ECTL_GETSTRING, &egs))
-			break;
-		if (egs.SelStart == -1 || egs.SelStart == egs.SelEnd)
-			break;
-		int ExpandNum = -1;
-		Info.EditorControl(ECTL_EXPANDTABS, &ExpandNum);
-		Info.EditorControl(ECTL_GETSTRING, &egs);
-
-		int SpaceLength = 0;
-		while (SpaceLength < egs.StringLength && egs.StringText[SpaceLength] == _T(' '))
-			SpaceLength++;
-
-		while (egs.StringLength > 0 && *egs.StringText == _T(' ')) {
-			egs.StringText++;
-			egs.StringLength--;
-		}
-
-		if (egs.StringLength > 0) {
-			if (SpaceLength < IndentSize)
-				IndentSize = SpaceLength;
-
-			TotalString = (TCHAR *)realloc(TotalString, (TotalLength + egs.StringLength + 2) * sizeof(TCHAR));
-			if (TotalLength != 0 && TotalString[TotalLength - 1] != _T(' '))
-				TotalString[TotalLength++] = _T(' ');
-
-			_tmemcpy(TotalString + TotalLength, egs.StringText, egs.StringLength);
-			TotalLength+= egs.StringLength;
-		}
-		if (!Info.EditorControl(ECTL_DELETESTRING, NULL)) {
-			free(TotalString);
-			return;
+	EditorSetPosition pos;
+	memset(&pos, -1, sizeof(pos));
+	pos.CurLine = ei.BlockStartLine;
+	pos.CurPos = 0;
+	EditorUndoRedo undo{};
+	undo.Command = EUR_BEGIN;
+	if (!Info.EditorControl(ECTL_UNDOREDO, &undo)) return;
+	bool changed = false;
+	bool ok = Info.EditorControl(ECTL_SETPOSITION, &pos);
+	while (ok && count != int(lines.size())) {
+		const bool insert = count < int(lines.size());
+		ok = Info.EditorControl(insert ? ECTL_INSERTSTRING : ECTL_DELETESTRING, nullptr);
+		if (ok) {
+			changed = true;
+			count += insert ? 1 : -1;
 		}
 	}
-	if (TotalString)
-		TotalString[TotalLength++] = _T(' ');
-
-	if (IndentSize >= RightMargin)
-		IndentSize = RightMargin - 1;
-
-	const int MaxIndent = 1024;
-	if (IndentSize >= MaxIndent)
-		IndentSize = MaxIndent - 1;
-
-	TCHAR IndentBuf[MaxIndent];
-	if (IndentSize > 0) {
-		_tmemset(IndentBuf, _T(' '), IndentSize);
-		IndentBuf[IndentSize] = 0;
+	for (int i = 0; ok && i < count; ++i) {
+		EditorSetString ess{};
+		ess.StringNumber = ei.BlockStartLine + i;
+		ess.StringText = lines[i].c_str();
+		ess.StringLength = int(lines[i].size());
+		ok = Info.EditorControl(ECTL_SETSTRING, &ess);
+		changed |= ok;
 	}
+	undo.Command = EUR_END;
+	Info.EditorControl(ECTL_UNDOREDO, &undo);
+	if (!ok && changed) {
+		undo.Command = EUR_UNDO;
+		Info.EditorControl(ECTL_UNDOREDO, &undo);
+	}
+	pos.CurLine = ei.CurLine;
+	pos.CurPos = ei.CurPos;
+	Info.EditorControl(ECTL_SETPOSITION, &pos);
+}
 
-	Info.EditorControl(ECTL_SETPOSITION, &esp);
-	Info.EditorControl(ECTL_INSERTSTRING, NULL);
-	Info.EditorControl(ECTL_SETPOSITION, &esp);
+void ReformatBlock(int RightMargin, int SmartMode, int Justify) try
+{
+	EditorInfo ei{};
+	if (!Info.EditorControl(ECTL_GETINFO, &ei) || ei.BlockType != BTYPE_STREAM ||
+			RightMargin < 1 || ei.BlockStartLine < 0 || ei.TabSize < 1) return;
+
+	Line TotalString;
+	int count = 0, IndentSize = RightMargin < 1024 ? RightMargin - 1 : 1023;
+	for (int index = ei.BlockStartLine; index < ei.TotalLines; ++index) {
+		EditorGetString egs{};
+		egs.StringNumber = index;
+		if (!Info.EditorControl(ECTL_GETSTRING, &egs)) return;
+		if (egs.SelStart == -1 || egs.SelStart == egs.SelEnd) break;
+		++count;
+		Line line;
+		for (int i = 0; i < egs.StringLength; ++i) {
+			if (egs.StringText[i] == _T('\t'))
+				line.append(ei.TabSize - line.size() % ei.TabSize, _T(' '));
+			else
+				line.push_back(egs.StringText[i]);
+		}
+		const auto first = line.find_first_not_of(_T(' '));
+		if (first == Line::npos) continue;
+		if (first < size_t(IndentSize)) IndentSize = int(first);
+		if (!TotalString.empty() && TotalString.back() != _T(' ')) TotalString.push_back(_T(' '));
+		TotalString.append(line, first, Line::npos);
+		if (TotalString.size() > INT_MAX - 32) return;
+	}
+	if (!count || TotalString.empty()) return;
+	TotalString.push_back(_T(' '));
+	const int TotalLength = int(TotalString.size());
+	std::vector<Line> lines;
+	auto emit = [&](int start, int length, bool justify) {
+		while (length && TotalString[start + length - 1] == _T(' ')) --length;
+		Line line = TotalString.substr(start, length);
+		if (justify) JustifyLine(line, RightMargin - IndentSize);
+		line.insert(0, IndentSize, _T(' '));
+		lines.push_back(std::move(line));
+	};
 
 	int LastSplitPos = 0, PrevSpacePos;
 	while (LastSplitPos < TotalLength && TotalString[LastSplitPos] == _T(' '))
@@ -209,65 +241,20 @@ void ReformatBlock(int RightMargin, int SmartMode, int Justify)
 
 			I = PrevSpacePos;
 
-			struct EditorSetString ess;
-			ess.StringNumber = -1;
-			ess.StringText = TotalString + LastSplitPos;
-			ess.StringEOL = NULL;
-			ess.StringLength = LastLength;
-			while (ess.StringLength > 0 && ess.StringText[ess.StringLength - 1] == _T(' '))
-				ess.StringLength--;
-			if (!Justify || ess.StringLength >= RightMargin - IndentSize
-					|| !JustifyString(RightMargin - IndentSize, ess))
-				Info.EditorControl(ECTL_SETSTRING, &ess);
-			else
-				LastLength = RightMargin;
-
+			emit(LastSplitPos, LastLength, Justify);
 			while (I < TotalLength && TotalString[I] == _T(' '))
 				PrevSpacePos = I++;
-
-			struct EditorSetPosition esp;
-			memset(&esp, -1, sizeof(esp));
-			esp.CurLine = -1;
-
-			if (IndentSize > 0) {
-				esp.CurPos = 0;
-				Info.EditorControl(ECTL_SETPOSITION, &esp);
-				Info.EditorControl(ECTL_INSERTTEXT, (void *)IndentBuf);
-			}
-
-			esp.CurPos = LastLength + IndentSize;
-			Info.EditorControl(ECTL_SETPOSITION, &esp);
-			Info.EditorControl(ECTL_INSERTSTRING, NULL);
-
 			LastSplitPos = I;
 		}
-		if (TotalString[I] == _T(' '))
+		if (I < TotalLength && TotalString[I] == _T(' '))
 			PrevSpacePos = I;
 	}
-	struct EditorSetString ess;
-	ess.StringNumber = -1;
-	ess.StringText = TotalString + LastSplitPos;
-	ess.StringEOL = NULL;
-	ess.StringLength = TotalLength - LastSplitPos;
-	while (ess.StringLength > 0 && ess.StringText[ess.StringLength - 1] == _T(' '))
-		ess.StringLength--;
-	Info.EditorControl(ECTL_SETSTRING, &ess);
-
-	if (IndentSize > 0) {
-		struct EditorSetPosition esp;
-		memset(&esp, -1, sizeof(esp));
-		esp.CurLine = -1;
-		esp.CurPos = 0;
-		Info.EditorControl(ECTL_SETPOSITION, &esp);
-		Info.EditorControl(ECTL_INSERTTEXT, (void *)IndentBuf);
-	}
-
-	free(TotalString);
-
-	memset(&esp, -1, sizeof(esp));
-	esp.CurLine = ei.CurLine;
-	esp.CurPos = ei.CurPos;
-	Info.EditorControl(ECTL_SETPOSITION, &esp);
+	if (LastSplitPos < TotalLength) emit(LastSplitPos, TotalLength - LastSplitPos, false);
+	if (lines.size() > size_t(INT_MAX - ei.TotalLines)) return;
+	ReplaceBlock(ei, count, lines);
+} catch (const std::bad_alloc&) {
+	// All input and output buffers are prepared before the undo group starts.
+} catch (const std::length_error&) {
 }
 
 void JustifyBlock(int RightMargin)
@@ -298,54 +285,23 @@ void JustifyBlock(int RightMargin)
 		ess.StringEOL = (TCHAR *)egs.StringEOL;
 		ess.StringLength = egs.StringLength;
 
-		if (ess.StringLength < RightMargin)
-			JustifyString(RightMargin, ess);
-
-		egs.StringNumber++;
-	}
-}
-
-int JustifyString(int RightMargin, struct EditorSetString &ess)
-{
-	int WordCount = 0;
-	int I;
-	for (I = 0; I < ess.StringLength - 1; I++)
-		if (ess.StringText[I] != _T(' ') && ess.StringText[I + 1] == _T(' '))
-			WordCount++;
-	if (ess.StringLength > 0 && ess.StringText[ess.StringLength - 1] == _T(' '))
-		WordCount--;
-	if (WordCount <= 0)
-		return (FALSE);
-	while (ess.StringLength > 0 && ess.StringText[ess.StringLength - 1] == _T(' '))
-		ess.StringLength--;
-	int TotalAddSize = RightMargin - ess.StringLength;
-	int AddSize = TotalAddSize / WordCount;
-	int Reminder = TotalAddSize % WordCount;
-
-	TCHAR *NewString = (TCHAR *)malloc(RightMargin * sizeof(TCHAR));
-	_tmemset(NewString, _T(' '), RightMargin);
-	_tmemcpy(NewString, ess.StringText, ess.StringLength);
-
-	for (I = 0; I < RightMargin - 1; I++)
-		if (NewString[I] != _T(' ') && NewString[I + 1] == _T(' ')) {
-			int MoveSize = AddSize;
-			if (Reminder) {
-				MoveSize++;
-				Reminder--;
+		if (ess.StringLength < RightMargin) {
+			try {
+				Line line(ess.StringText, ess.StringLength);
+				const auto end = line.find_last_not_of(_T(' '));
+				if (end != Line::npos) line.resize(end + 1);
+				JustifyLine(line, RightMargin);
+				if (line.size() == size_t(RightMargin)) {
+					ess.StringText = line.c_str();
+					ess.StringLength = RightMargin;
+					Info.EditorControl(ECTL_SETSTRING, &ess);
+				}
+			} catch (const std::exception&) {
+				return;
 			}
-			if (MoveSize == 0)
-				break;
-			memmove(NewString + I + 1 + MoveSize, NewString + I + 1,
-					(RightMargin - (I + 1 + MoveSize)) * sizeof(TCHAR));
-			while (MoveSize--)
-				NewString[I + 1 + MoveSize] = _T(' ');
 		}
-
-	ess.StringText = NewString;
-	ess.StringLength = RightMargin;
-	Info.EditorControl(ECTL_SETSTRING, &ess);
-	free(NewString);
-	return (TRUE);
+		++egs.StringNumber;
+	}
 }
 
 SHAREDSYMBOL void WINAPI EXP_NAME(GetPluginInfo)(struct PluginInfo *Info)

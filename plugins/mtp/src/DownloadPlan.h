@@ -49,12 +49,15 @@ struct DownloadPlan {
             if (token.IsCancelled()) return false;
             auto current = backend.ListChildren(root.storage_id, dir.first);
             if (!current.ok || current.value.size() != dir.second.size()) return false;
-            std::map<uint32_t, const proto::ObjectEntry*> expected;
-            for (const auto& item : dir.second) expected.emplace(item.handle, &item);
-            for (const auto& item : current.value) {
-                const auto it = expected.find(item.handle);
-                if (it == expected.end() || !Same(*it->second, item)) return false;
-                expected.erase(it);
+            std::vector<const proto::ObjectEntry*> expected;
+            expected.reserve(dir.second.size());
+            for (const auto& item : dir.second) expected.push_back(&item);
+            std::sort(expected.begin(), expected.end(), [](auto a, auto b) { return a->handle < b->handle; });
+            std::sort(current.value.begin(), current.value.end(),
+                [](const auto& a, const auto& b) { return a.handle < b.handle; });
+            for (size_t i = 0; i < expected.size(); ++i) {
+                if (i && expected[i-1]->handle == expected[i]->handle) return false;
+                if (!Same(*expected[i], current.value[i])) return false;
             }
         }
         auto current = backend.Stat(root.handle);

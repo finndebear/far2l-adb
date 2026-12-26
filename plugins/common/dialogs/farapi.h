@@ -3,7 +3,10 @@
 
 #include <farplug-wide.h>
 #include <memory>
-#include "common.h"
+#include <string>
+
+extern PluginStartupInfo    _PSI;
+extern FarStandardFunctions _FSF;
 
 class FarApi {
 private:

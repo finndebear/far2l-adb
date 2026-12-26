@@ -29,11 +29,30 @@ bool IsLocalFileName(std::string_view name)
 		&& name.find('/') == name.npos && name.find('\0') == name.npos;
 }
 
+ApprovedDestination ApprovedDestination::Version(const struct stat &s, bool preserve_permissions)
+{
+	ApprovedDestination result(s);
+	result.watch_version = true;
+#ifdef __APPLE__
+	result.changed = s.st_ctimespec;
+#else
+	result.changed = s.st_ctim;
+#endif
+	if (preserve_permissions && S_ISREG(s.st_mode)) result.permissions = s.st_mode & 0777;
+	return result;
+}
+
 bool ApprovedDestination::Matches(const std::string &path) const
 {
 	struct stat current{};
 	if (lstat(path.c_str(), &current) != 0) return !exists && errno == ENOENT;
-	if (exists && current.st_dev == device && current.st_ino == inode) return true;
+	if (exists && current.st_dev == device && current.st_ino == inode) {
+		if (!watch_version) return true;
+		const auto stamp = Version(current).changed;
+		if (stamp.tv_sec == changed.tv_sec && stamp.tv_nsec == changed.tv_nsec) return true;
+		errno = ESTALE;
+		return false;
+	}
 	errno = EEXIST;
 	return false;
 }
@@ -144,6 +163,7 @@ bool WriteFileAtomically(const std::string &path, std::string_view content, Appr
 			break;
 		}
 	}
+	if (!error && approved.permissions != 0600 && fchmod(fd, approved.permissions) != 0) error = errno;
 	if (!error && fsync(fd) != 0) error = errno;
 	if (close(fd) != 0 && !error) error = errno;
 	if (!error) return stage.Publish();

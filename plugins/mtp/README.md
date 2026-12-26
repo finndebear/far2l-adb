@@ -56,9 +56,9 @@ Hotplug events use the kernel netlink uevent socket (libusb built with `--disabl
 
 ### macOS
 
-The system `icdd` (Image Capture daemon) and `ptpcamerad` claim MTP-class devices on plug-in with `kIOUSBExclusiveAccess`, blocking libmtp's open. The plugin works around this automatically: writes the per-device "Connecting this device opens: No application" preference, then SIGKILLs `icdd` / `mscamerad-xpc` / `ptpcamerad` so launchd's respawn picks up the new preference and skips the claim. No GUI step or `sudo` required.
+The system `icdd` (Image Capture daemon) and `ptpcamerad` claim MTP-class devices on plug-in with `kIOUSBExclusiveAccess`, blocking libmtp's open. Normal connections leave Image Capture preferences and processes alone.
 
-Set `MTP_NO_ICDD_BYPASS=1` to disable the bypass.
+Set MTP_ALLOW_ICDD_BYPASS=1 only if you consent to temporarily disabling automatic launch for the device and forcibly restarting icdd, mscamerad-xpc and ptpcamerad. This can interrupt other camera sessions. The plugin restores the preference on return from the connection attempt. MTP_NO_ICDD_BYPASS=1 overrides this opt-in.
 
 ### Device
 

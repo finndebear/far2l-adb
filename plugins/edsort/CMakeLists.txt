@@ -3,7 +3,7 @@ project(edsort)
 
 set(SOURCES
 src/edsort.cpp
-src/fardialog.cpp
+../common/dialogs/fardialog.cpp
 src/plugin.cpp
 )
 
@@ -13,7 +13,7 @@ target_link_libraries(edsort utils far2l)
 
 target_compile_definitions(edsort PRIVATE -DWINPORT_DIRECT -DUNICODE -DFAR_DONT_USE_INTERNALS)
 
-target_include_directories(edsort PRIVATE .)
+target_include_directories(edsort PRIVATE . ../common/dialogs)
 target_include_directories(edsort PRIVATE ${CMAKE_SOURCE_DIR}/far2l/far2sdk)
 target_include_directories(edsort PRIVATE ${CMAKE_SOURCE_DIR}/utils/include)
 target_include_directories(edsort PRIVATE ${CMAKE_SOURCE_DIR}/WinPort)

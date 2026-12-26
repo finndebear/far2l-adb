@@ -15,80 +15,90 @@
 class LocalMoveSource
 {
 	struct Entry {
-		std::string path;
-		struct stat before;
+		std::string name;
+		size_t parent;
+		dev_t dev;
+		ino_t ino;
+		mode_t mode;
+		off_t size;
+		timespec modified, changed;
 
-		bool Unchanged(bool removing) const
+		bool Unchanged(const std::string &path, bool removing) const
 		{
 			struct stat now{};
-			if (lstat(path.c_str(), &now) != 0) return false;
-			if (now.st_dev != before.st_dev || now.st_ino != before.st_ino
-					|| now.st_mode != before.st_mode) return false;
-			// Removing our own children changes directory timestamps.
-			if (removing && S_ISDIR(now.st_mode)) return true;
-			return now.st_size == before.st_size
-				&& now.st_mtim.tv_sec == before.st_mtim.tv_sec && now.st_mtim.tv_nsec == before.st_mtim.tv_nsec
-				&& now.st_ctim.tv_sec == before.st_ctim.tv_sec && now.st_ctim.tv_nsec == before.st_ctim.tv_nsec;
+			if (lstat(path.c_str(), &now) != 0 || now.st_dev != dev ||
+					now.st_ino != ino || now.st_mode != mode) return false;
+			if (removing && S_ISDIR(mode)) return true;
+			return now.st_size == size && now.st_mtim.tv_sec == modified.tv_sec
+				&& now.st_mtim.tv_nsec == modified.tv_nsec && now.st_ctim.tv_sec == changed.tv_sec
+				&& now.st_ctim.tv_nsec == changed.tv_nsec;
 		}
 	};
 	std::vector<Entry> _entries;
 
-	int Add(const std::string &path)
+	int Add(const std::filesystem::path &path, size_t parent)
 	{
 		struct stat st{};
 		if (lstat(path.c_str(), &st) != 0) return errno;
 		if (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode)) return ENOTSUP;
-		_entries.push_back({path, st});
+		// Unlinking one hard link would invalidate the other link's ctime.
+		if (S_ISREG(st.st_mode) && st.st_nlink > 1) return ENOTSUP;
+		_entries.push_back({parent == SIZE_MAX ? path.native() : path.filename().native(),
+				parent, st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_mtim, st.st_ctim});
 		return 0;
 	}
 
-	int CheckChildren() const
+	std::string Path(size_t i) const
 	{
-		// Directory size and timestamps can stay unchanged when an entry is
-		// added. Check membership before removing even the first sent file.
-		std::unordered_set<std::string_view> expected;
-		expected.reserve(_entries.size() - 1);
-		for (size_t i = 1; i < _entries.size(); ++i)
-			expected.emplace(_entries[i].path);
-
-		for (const auto &entry : _entries) {
-			if (!S_ISDIR(entry.before.st_mode)) continue;
-			std::error_code ec;
-			std::filesystem::directory_iterator it(entry.path, ec), end;
-			for (; !ec && it != end; it.increment(ec)) {
-				if (!expected.erase(it->path().native())) return EBUSY;
-			}
-			if (ec) return ec.value();
+		std::vector<size_t> parts;
+		while (_entries[i].parent != SIZE_MAX) {
+			parts.push_back(i);
+			i = _entries[i].parent;
 		}
-		return expected.empty() ? 0 : EBUSY;
+		std::filesystem::path path(_entries[i].name);
+		for (auto p = parts.rbegin(); p != parts.rend(); ++p) path /= _entries[*p].name;
+		return path.native();
 	}
 
 public:
 	int Capture(const std::string &path)
 	{
 		_entries.clear();
-		if (int error = Add(path)) return error;
-		if (!S_ISDIR(_entries.front().before.st_mode)) return 0;
-		std::error_code ec;
-		std::filesystem::recursive_directory_iterator it(path, ec), end;
-		for (; !ec && it != end; it.increment(ec)) {
-			if (int error = Add(it->path().native())) return error;
+		if (int error = Add(path, SIZE_MAX)) return error;
+		// Store siblings consecutively so membership needs only one directory of names.
+		for (size_t i = 0; i < _entries.size(); ++i) {
+			if (!S_ISDIR(_entries[i].mode)) continue;
+			std::error_code ec;
+			std::filesystem::directory_iterator it(Path(i), ec), end;
+			for (; !ec && it != end; it.increment(ec))
+				if (int error = Add(it->path(), i)) return error;
+			if (ec) return ec.value();
 		}
-		return ec.value();
+		return 0;
 	}
 
 	int RemoveTransferred() const
 	{
-		// Check the complete set first, then check each entry again at removal.
-		for (const auto &entry : _entries)
-			if (!entry.Unchanged(false)) return EBUSY;
-		if (!_entries.empty() && S_ISDIR(_entries.front().before.st_mode)) {
-			if (int error = CheckChildren()) return error;
+		size_t child = 1;
+		for (size_t i = 0; i < _entries.size(); ++i) {
+			auto path = Path(i);
+			if (!_entries[i].Unchanged(path, false)) return EBUSY;
+			if (!S_ISDIR(_entries[i].mode)) continue;
+			std::unordered_set<std::string_view> expected;
+			while (child < _entries.size() && _entries[child].parent == i)
+				expected.emplace(_entries[child++].name);
+			std::error_code ec;
+			std::filesystem::directory_iterator it(path, ec), end;
+			for (; !ec && it != end; it.increment(ec))
+				if (!expected.erase(it->path().filename().native())) return EBUSY;
+			if (ec) return ec.value();
+			if (!expected.empty()) return EBUSY;
 		}
-		for (auto it = _entries.rbegin(); it != _entries.rend(); ++it) {
-			if (!it->Unchanged(true)) return EBUSY;
-			const auto name = it->path.c_str();
-			if ((S_ISDIR(it->before.st_mode) ? rmdir(name) : unlink(name)) != 0) return errno;
+		for (size_t i = _entries.size(); i-- > 0;) {
+			const auto path = Path(i);
+			if (!_entries[i].Unchanged(path, true)) return EBUSY;
+			if ((S_ISDIR(_entries[i].mode) ? rmdir(path.c_str()) : unlink(path.c_str())) != 0)
+				return errno;
 		}
 		return 0;
 	}

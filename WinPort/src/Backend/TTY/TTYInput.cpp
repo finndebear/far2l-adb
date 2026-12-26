@@ -28,11 +28,11 @@ void TTYInput::PostCharEvent(wchar_t ch)
 	g_winport_con_in->Enqueue(&ir, 1);
 }
 
-size_t TTYInput::BufTryDecodeUTF8()
+size_t TTYInput::BufTryDecodeUTF8(size_t offset)
 {
 	wchar_t wc;
-	size_t l = _buf.size();
-	const auto cr = MB2Wide_Unescaped(_buf.data(), l, wc, false);
+	size_t l = _buf.size() - offset;
+	const auto cr = MB2Wide_Unescaped(_buf.data() + offset, l, wc, false);
 	if (cr & CONV_NEED_MORE_SRC) {
 		return TTY_PARSED_WANTMORE;
 	}
@@ -43,8 +43,9 @@ size_t TTYInput::BufTryDecodeUTF8()
 
 void TTYInput::OnBufUpdated(bool idle)
 {
-	while (!_buf.empty()) {
-		size_t decoded = _parser.Parse(&_buf[0], _buf.size(), idle);
+	size_t offset = 0;
+	while (offset < _buf.size()) {
+		size_t decoded = _parser.Parse(_buf.data() + offset, _buf.size() - offset, idle);
 
 		//work-around for double encoded mouse events in win32-input mode
 		//here we parse mouse sequence from accumulated buffer
@@ -52,7 +53,7 @@ void TTYInput::OnBufUpdated(bool idle)
 
 		switch (decoded) {
 			case TTY_PARSED_PLAINCHARS:
-				decoded = BufTryDecodeUTF8();
+				decoded = BufTryDecodeUTF8(offset);
 				break;
 
 			case TTY_PARSED_BADSEQUENCE:
@@ -63,7 +64,7 @@ void TTYInput::OnBufUpdated(bool idle)
 				;
 		}
 		if (decoded == TTY_PARSED_WANTMORE) {
-			if (!_buf.empty() && _buf.front() == 0x1b && _handler) {
+			if (_buf[offset] == 0x1b && _handler) {
 				// check with TTYX if this is physical Escape key press
 				INPUT_RECORD ir = {};
 				ir.EventType = KEY_EVENT;
@@ -75,16 +76,17 @@ void TTYInput::OnBufUpdated(bool idle)
 					g_winport_con_in->Enqueue(&ir, 1);
 					ir.Event.KeyEvent.bKeyDown = FALSE;
 					g_winport_con_in->Enqueue(&ir, 1);
-					_buf.erase(_buf.begin());
+					++offset;
 					continue;
 				}
 			}
 			break;
 		}
 
-		assert(decoded <= _buf.size());
-		_buf.erase(_buf.begin(), _buf.begin() + decoded);
+		assert(decoded <= _buf.size() - offset);
+		offset += decoded;
 	}
+	_buf.erase(_buf.begin(), _buf.begin() + offset);
 }
 
 void TTYInput::OnInput(const char *data, size_t len)

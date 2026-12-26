@@ -1,4 +1,5 @@
 ﻿#include "headers.hpp"
+#include <cinttypes>
 
 #include "msg.hpp"
 #include "utils.hpp"
@@ -440,58 +441,6 @@ public:
 		COM_ERROR_HANDLER_BEGIN
 		return S_OK;
 		COM_ERROR_HANDLER_END
-/**
-		CriticalSectionLock lock(GetSync());
-		COM_ERROR_HANDLER_BEGIN
-		RETRY_OR_IGNORE_BEGIN
-		bool encrypted = !archive->m_password.empty();
-		Error error;
-		switch (resultEOperationResult) {
-			case NArchive::NExtract::NOperationResult::kOK:
-			case NArchive::NExtract::NOperationResult::kDataAfterEnd:
-				return S_OK;
-			case NArchive::NExtract::NOperationResult::kUnsupportedMethod:
-				error.messages.emplace_back(Far::get_msg(MSG_ERROR_EXTRACT_UNSUPPORTED_METHOD));
-				break;
-			case NArchive::NExtract::NOperationResult::kDataError:
-				archive->m_password.clear();
-				error.messages.emplace_back(Far::get_msg(
-						encrypted ? MSG_ERROR_EXTRACT_DATA_ERROR_ENCRYPTED : MSG_ERROR_EXTRACT_DATA_ERROR));
-				break;
-			case NArchive::NExtract::NOperationResult::kCRCError:
-				archive->m_password.clear();
-				error.messages.emplace_back(Far::get_msg(
-						encrypted ? MSG_ERROR_EXTRACT_CRC_ERROR_ENCRYPTED : MSG_ERROR_EXTRACT_CRC_ERROR));
-				break;
-			case NArchive::NExtract::NOperationResult::kUnavailable:
-				error.messages.emplace_back(Far::get_msg(MSG_ERROR_EXTRACT_UNAVAILABLE_DATA));
-				break;
-			case NArchive::NExtract::NOperationResult::kUnexpectedEnd:
-				error.messages.emplace_back(Far::get_msg(MSG_ERROR_EXTRACT_UNEXPECTED_END_DATA));
-				break;
-			// case NArchive::NExtract::NOperationResult::kDataAfterEnd:
-			//   error.messages.emplace_back(Far::get_msg(MSG_ERROR_EXTRACT_DATA_AFTER_END));
-			//   break;
-			case NArchive::NExtract::NOperationResult::kIsNotArc:
-				error.messages.emplace_back(Far::get_msg(MSG_ERROR_EXTRACT_IS_NOT_ARCHIVE));
-				break;
-			case NArchive::NExtract::NOperationResult::kHeadersError:
-				error.messages.emplace_back(Far::get_msg(MSG_ERROR_EXTRACT_HEADERS_ERROR));
-				break;
-			case NArchive::NExtract::NOperationResult::kWrongPassword:
-				error.messages.emplace_back(Far::get_msg(MSG_ERROR_EXTRACT_WRONG_PASSWORD));
-				break;
-			default:
-				error.messages.emplace_back(Far::get_msg(MSG_ERROR_EXTRACT_UNKNOWN));
-				break;
-		}
-		error.code = E_MESSAGE;
-		error.messages.emplace_back(file_path);
-		error.messages.emplace_back(archive->arc_path);
-		throw error;
-		IGNORE_END(*ignore_errors, *error_log, *progress)
-		COM_ERROR_HANDLER_END
-**/
 	}
 
 	STDMETHODIMP CryptoGetTextPassword(BSTR *password) noexcept override
@@ -795,7 +744,7 @@ public:
 			}
 		} else {
 			device_size = s.st_size;
-			fprintf(stderr, "Regular file: Size=%lu\n", device_size);
+			fprintf(stderr, "Regular file: Size=%" PRIu64 "\n", device_size);
 		}
 
 		cached_header = nullptr;
