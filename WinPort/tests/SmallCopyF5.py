@@ -107,16 +107,18 @@ def run(executable, scenario, batch_selected):
         if scenario == "nested":
             make_files(source / "alpha", 16, 200)
             make_files(source / "beta", 16, 400)
-        original = manifest(source)
-        expected = {name: original[name] for name in sorted(original)[:24]} if selected else original.copy()
         target.mkdir(exist_ok=True)
         if queued_replacement:
             # One batch, in the same readdir order as the copy cursor.
             order = [item.name for item in source.iterdir()]
             conflict = target / order[1]
             queued_name = order[2]
+            # Exercise this case regardless of the filesystem's directory order.
+            (source / conflict.name).chmod(0o400)
         else:
             conflict = target / "f0001.dat"
+        original = manifest(source)
+        expected = {name: original[name] for name in sorted(original)[:24]} if selected else original.copy()
         if scenario in ("skip", "replace-source"):
             conflict.write_bytes(ORIGINAL)
             conflict.chmod(stat.S_IMODE((source / conflict.name).stat().st_mode))
@@ -148,7 +150,8 @@ def run(executable, scenario, batch_selected):
             if late_conflict:
                 with conflict.open("xb") as stream:
                     stream.write(ORIGINAL)
-                conflict.chmod(stat.S_IMODE((source / conflict.name).stat().st_mode))
+                # readdir may pick a read-only source. Avoid a second confirmation.
+                conflict.chmod(stat.S_IMODE((source / conflict.name).stat().st_mode) | stat.S_IWUSR)
                 release.touch()
             if revalidate_stage:
                 marker = "SmallFileCopy: first staged file="

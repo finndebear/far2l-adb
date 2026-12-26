@@ -685,6 +685,7 @@ extern "C" __attribute__ ((visibility("default"))) int sdc_replace_hardlink(
 	const int result = ReplaceHardLinkNative(source, destination, *approved);
 	if (result >= 0 || !IsAccessDeniedErrno() || !TouchClientConnection(true))
 		return result;
+	int remote = -1;
 	try {
 		ClientTransaction ct(SUDO_CMD_REPLACE_HARDLINK);
 		ct.SendStr(source);
@@ -692,15 +693,16 @@ extern "C" __attribute__ ((visibility("default"))) int sdc_replace_hardlink(
 		ct.SendPOD(approved->st_dev);
 		ct.SendPOD(approved->st_ino);
 		ct.SendPOD(approved->st_mode);
-		const int remote = ct.RecvInt();
+		remote = ct.RecvInt();
 		if (remote != 0)
 			ct.RecvErrno();
 		return remote;
 	} catch (const std::exception &error) {
 		fprintf(stderr, "sudo_client: hardlink replacement: %s\n", error.what());
-		errno = EIO;
-		return -1;
 	}
+	// Once confirmed, publication survives a lost mode-restoration diagnostic.
+	errno = EIO;
+	return remote == 1 ? 1 : -1;
 }
 #endif
 

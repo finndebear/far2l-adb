@@ -195,7 +195,7 @@ struct SmallFileCopy::State
 			return;
 		if (file.RestoreMode && fchmod(target.Get(), file.Mode) != 0)
 			return;
-		const timespec times[2] = {{}, file.ModificationTime};
+		const timespec times[2] = {{}, before.st_mtim};
 		if (futimens(target.Get(), times) != 0)
 			return;
 		// Keep the unnamed inode reachable while closing its writer. Any write

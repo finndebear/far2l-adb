@@ -110,7 +110,7 @@ class Terminal:
             time.sleep(0.01)
 
 
-def measure(executable, fixture, opens, mode, phase_report=False):
+def measure(executable, fixture, opens, mode, phase_report=False, *, allow_missing_profiler=False):
     with tempfile.TemporaryDirectory(prefix="far2l-open-profile-") as directory:
         parent = fixture / "left"
         terminal = Terminal(executable, pathlib.Path(directory), parent, fixture / "right", mode)
@@ -130,11 +130,14 @@ def measure(executable, fixture, opens, mode, phase_report=False):
             phases = []
             if phase_report:
                 suffix = f" path={parent / 'sample'}"
-                for line in terminal.log.read_text(errors="replace").splitlines():
-                    if line.startswith("PanelRead ") and line.endswith(suffix):
+                rows = [line for line in terminal.log.read_text(errors="replace").splitlines()
+                        if line.startswith("PanelRead ")]
+                for line in rows:
+                    if line.endswith(suffix):
                         phases.append({name: int(value) for name, value in
                                        (field.split("=") for field in line[10:-len(suffix)].split())})
-                if len(phases) != len(samples) or any(row["error"] not in (0, errno.ENOLINK) for row in phases):
+                if (rows or not allow_missing_profiler) and (
+                        len(phases) != len(samples) or any(row["error"] not in (0, errno.ENOLINK) for row in phases)):
                     raise RuntimeError(f"missing or failed panel reads: {phases!r}")
             return samples[0], samples[1:], phases
         except Exception:
@@ -184,7 +187,7 @@ def main():
         for repeat in range(args.sessions):
             for variant in (0, 1) if repeat % 2 == 0 else (1, 0):
                 first, samples, phases = measure(executables[variant], root, args.opens, modes[variant],
-                                                 args.phase_report)
+                                                 args.phase_report, allow_missing_profiler=variant == 0)
                 first_results[variant].append(first)
                 results[variant].extend(samples)
                 print(json.dumps({"variant": variant, "first_ms": first, "opens_ms": samples,
