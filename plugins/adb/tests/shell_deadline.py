@@ -97,31 +97,6 @@ int main(int, char** argv) {
 }
 ''')
 
-check('Only newer batches skip older files and revalidate changed targets',r'''
-#include <cassert>
-#include <vector>
-#include <string>
-struct ADBDevice {
-    struct Destination {int mtime;};
-    int calls=0, checks=0, stamp=1;
-    bool QueryDestinations(const std::vector<std::string>& p,std::vector<Destination>& out) {
-        ++calls; out.assign(p.size(),{stamp}); return true;
-    }
-    int CheckDestination(const std::string&,const Destination& d) {
-        ++checks;return d.mtime==stamp ? 0 : EBUSY;
-    }
-};
-''' + section('plugins/adb/src/ADBPlugin.cpp','class NewerPairs', '// mkdir -p on host') + r'''
-int main(){
-    ADBDevice a,b;
-    NewerPairs skip(a,b);
-    for(int i=0;i<1000;++i)skip.Add("a","b");
-    for(int i=0;i<1000;++i)assert(skip.Check(i)<0);
-    assert(a.calls==1 && b.calls==1 && !b.checks);
-    a.stamp=2;
-    NewerPairs copy(a,b); copy.Add("a","b");copy.Add("x","y");
-    assert(copy.Check(0)==0);
-    b.stamp=3;assert(copy.Check(1)==EBUSY);
-    a.stamp=0; NewerPairs unknown(a,b);unknown.Add("a","b");assert(unknown.Check(0)==EIO);
-}
-''')
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'testing/benchmarks'))
+from adb_newer import regression
+regression()
