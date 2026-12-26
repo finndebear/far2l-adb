@@ -38,6 +38,12 @@ int TestLstat(const char* path,struct stat* info){if(fail_stat){errno=EIO;return
 std::wstring StrMB2Wide(const std::string& s){return {s.begin(),s.end()};}
 std::string AsideName(const std::string& s){return s+".aside";}
 int MapErrorToErrno(const proto::Status&){return EIO;}
+int MapErrorToErrno(proto::ErrorCode){return EIO;}
+struct CopyProbe {
+    static inline int copies=0;
+    CopyProbe()=default;
+    CopyProbe(const CopyProbe&){++copies;}
+};
 struct ProgressTracker {
  void SetDisplayOnly(bool){} void Reset(){} void TickDisplayOnly(uint64_t,uint64_t,const std::string&){}
  void MarkSkipped(){} void PinNearDone(const std::string&){} void HaltBatch(){}
@@ -91,6 +97,7 @@ struct MTPPlugin {
  struct HostFallbackItem{uint32_t src_handle;proto::ObjectEntry src_stat;uint32_t dst_storage_id,dst_parent;std::string dst_name;uint64_t total_bytes=0,total_files=0;uint32_t approved_handle=0;PluginPanelItem* source_item=nullptr;};
  struct DeviceCopyItem{uint32_t handle;proto::ObjectEntry stat;RecursiveStats rstats;std::string target_name;bool skip=false;std::optional<proto::ObjectEntry> overwrite;PluginPanelItem* source_item=nullptr;};
  struct DeviceCopyCtx{MTPPlugin* dst;std::vector<HostFallbackItem>* fallback;proto::Status* hard_err;bool move;uint32_t dst_storage,dst_parent;};
+ void CheckWorkLifetime();
  bool Prepare(bool move,DeviceCopyItem& selected);
  RecursiveStats ComputeRecursiveStats(uint32_t,uint32_t){assert(false);}
  uint64_t ComputeRecursiveSize(uint32_t,uint32_t){assert(false);}
@@ -133,10 +140,43 @@ int MTPPlugin::MoveFolder(const std::string& localPath,ProgressTracker& progress
  return u.execute(progress);
 }
 '''
+# Keep the real Item layout and add an observable member to count copies.
+source='plugins/mtp/src/MTPPlugin.cpp'
+lifetime = r'''
+void MTPPlugin::CheckWorkLifetime(){
+''' + section(source,'    struct Item {','    work.reserve(handles.size());').replace(
+    'struct Item {', 'struct Item {CopyProbe probe;') + r'''
+    std::vector<HostFallbackItem> fallback;
+    auto hard_err=proto::OkStatus();
+    uint32_t dst_storage=10,dst_parent=42;
+    work.resize(64);
+    for(size_t i=0;i<work.size();++i){
+        work[i].handle=unsigned(i+1);
+        work[i].new_name=std::string(512,'a')+std::to_string(i);
+        work[i].rstats={100+i,i};
+        work[i].skip=i%2==1;
+    }
+    CopyProbe::copies=0;
+''' + section(source,'        struct Ctx {','        auto result = RunBatch(') + r'''
+    auto queued=units;
+    units.clear();
+    assert(CopyProbe::copies==0 && queued.size()==work.size());
+    ProgressTracker tr;
+    for(size_t i=0;i<queued.size();++i){
+        assert(queued[i].execute(tr)==0);
+        if(work[i].skip)continue;
+        const auto& item=fallback.back();
+        assert(item.src_handle==i+1 && item.dst_name==work[i].new_name);
+        assert(item.total_bytes==100+i && item.total_files==std::max<size_t>(1,i));
+    }
+    assert(hard_err.ok && fallback.size()==32 && CopyProbe::copies==0);
+}
+'''
 main = r'''
 int main(int argc,char** argv){
  tempdir=argv[1];
  MTPPlugin p;ProgressTracker tr;
+ p.CheckWorkLifetime();
  proto::ObjectEntry src;src.handle=1;src.name="same.txt";src.size=3;src.parent=100;
  proto::ObjectEntry dst=src;dst.handle=2;dst.parent=0;
  p._backend->objects={{1,src},{2,dst}};
@@ -270,4 +310,4 @@ with tempfile.TemporaryDirectory(prefix='mtp-regression-') as tmp:
     main=main.replace('argv[1]', 'argv[2]').replace('tempdir=argv[2]', 'tempdir=argv[1]')
     unit=section('plugins/mtp/src/MTPPlugin.cpp','WorkUnit MTPPlugin::MakeDeviceCopyMoveUnit(', 'proto::Status MTPPlugin::RunHostFallbackBatch(')
     upload=section('plugins/mtp/src/MTPPlugin.cpp','proto::Status MTPPlugin::DownloadRecursive(', 'WorkUnit MTPPlugin::MakeDeviceCopyMoveUnit(')
-    check('MTP self-move, fallback, upload cleanup and overwrite rollback', prefix+prepare+unit+upload+move_folder+main, [str(fixture)])
+    check('MTP self-move, fallback, upload cleanup and overwrite rollback', prefix+prepare+unit+upload+move_folder+lifetime+main, [str(fixture)])
