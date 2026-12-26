@@ -62,6 +62,8 @@ Enable USB debugging on the device, accept the RSA fingerprint, verify with `adb
 
 F6 rejects a local file with multiple hard links. If a folder contains one, F6 rejects that folder before uploading or deleting its contents. This also applies when the other link is outside the selection. Use F5 to copy the contents and keep the original links on the computer.
 
+With **Newer**, both timestamps must be known and the source must be newer. When a timestamp is unavailable, the plugin skips the replacement or reports a metadata error. Use **Overwrite** to replace explicitly.
+
 ## Key bindings
 
 | Key | Action |

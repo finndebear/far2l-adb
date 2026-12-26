@@ -84,6 +84,11 @@ static std::string FindFreeLocalName(const std::string& abs_path, std::unordered
 	return std::string();
 }
 
+// Failed stat and missing device timestamps are represented by zero.
+static bool IsStrictlyNewer(int64_t source, int64_t destination) {
+	return source > 0 && destination > 0 && source > destination;
+}
+
 static time_t GetLocalMtime(const std::string& abs_path) {
 	struct stat st{};
 	if (stat(abs_path.c_str(), &st) != 0) return 0;
@@ -787,7 +792,7 @@ bool ADBPlugin::CrossPanelCopyMoveSameDevice(bool move)
 					if (only_newer) {
 						time_t s = GetAdbMtime(*adb, srcPath);
 						time_t d = GetLocalMtime(localDst);
-						if (s > 0 && d > 0 && s <= d) { tr.MarkSkipped(); return 0; }
+						if (!IsStrictlyNewer(s, d)) { tr.MarkSkipped(); return 0; }
 					}
 					auto onAbort = [&tr]{ return tr.Aborted(); };
 					auto cb = [&tr, &idx, isDir](int p, const std::string& path) {
@@ -1168,7 +1173,7 @@ bool ADBPlugin::ShiftF5CopyInPlace() {
 					if (only_newer) {
 						time_t s = GetAdbMtime(*adb, srcCap);
 						time_t d = GetLocalMtime(localDst);
-						if (s > 0 && d > 0 && s <= d) { tr.MarkSkipped(); return 0; }
+						if (!IsStrictlyNewer(s, d)) { tr.MarkSkipped(); return 0; }
 					}
 					auto onAbort = [&tr]{ return tr.Aborted(); };
 					auto cb = [&tr, &idx, isDir](int p, const std::string& path) {
@@ -1519,7 +1524,7 @@ bool ADBPlugin::ShiftF6Rename() {
 				if (only_newer) {
 					time_t s = GetAdbMtime(*adb, srcCap);
 					time_t d = GetLocalMtime(localDst);
-					if (s > 0 && d > 0 && s <= d) { tr.MarkSkipped(); return 0; }
+					if (!IsStrictlyNewer(s, d)) { tr.MarkSkipped(); return 0; }
 				}
 				auto onAbort = [&tr]{ return tr.Aborted(); };
 				auto cb = [&tr, &idx, isDir](int p, const std::string& path) {
@@ -1595,8 +1600,7 @@ bool ADBPlugin::ShiftF6Rename() {
 		if (choice == OverwriteDialog::ONLY_NEWER) {
 			time_t s = GetAdbMtime(*_adbDevice, srcPath);
 			time_t d = GetAdbMtime(*_adbDevice, dstPath);
-			if (s > 0 && d > 0 && s <= d) return true;  // not newer → skip
-			// Otherwise proceed as overwrite.
+			if (!IsStrictlyNewer(s, d)) return true;  // not newer → skip
 		}
 		const int rc = ReplaceAdbObject(*_adbDevice, dstPath, AsideName(dstPath), true,
 			[&]() { return runMv(srcPath, dstPath); }, nullptr, true);
@@ -2537,8 +2541,7 @@ int ADBPlugin::RunTransfer(PluginPanelItem *items, int itemsCount, bool is_uploa
 				} else if (action == CA_NEWER) {
 					const time_t srcMt = is_upload ? GetLocalMtime(localPath) : GetAdbMtime(*adb, devicePath);
 					const time_t dstMt = is_upload ? destinations[i].mtime : GetLocalMtime(localPath);
-					if (srcMt > 0 && dstMt > 0 && srcMt <= dstMt) continue;
-					// else: fall through as overwrite
+					if (!IsStrictlyNewer(srcMt, dstMt)) continue;
 				}
 			}
 
