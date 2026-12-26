@@ -39,12 +39,25 @@ struct ADBDevice {
 ''' + section(device,'bool ADBDevice::QueryDestinations(', 'bool ADBDevice::FileExists(') + section(
     plugin,'class NewerPairs', '// mkdir -p on host') + r'''
 constexpr int kClockSkewWarnSec=86400,kClockSkewWarnThrottleSec=60;
-''' + section(plugin,'static time_t GetAdbMtime(', '// Overwrite-dialog viewer:') + r'''
-void compare(ADBDevice& src, ADBDevice& dst, size_t count, bool batch){
+''' + section(plugin,'static uint64_t GetAdbSize(', '// Overwrite-dialog viewer:') + section(
+    plugin,'static void FillFileMeta(', 'static bool PlanLocalConflict(') + r'''
+void compare(std::shared_ptr<ADBDevice> source,std::shared_ptr<ADBDevice> target,
+             size_t count,bool batch,bool dialog){
+    auto& src=*source;
+    auto& dst=*target;
     src.calls=dst.calls=0;
     const auto start=std::chrono::steady_clock::now();
     NewerPairs pairs(src,dst);
     const std::string from="/system/bin/sh",to="/system/bin/toybox";
+    // Include the reads performed to populate the conflict dialog before
+    // choosing only-newer. No human interaction time or file writes.
+    if(dialog)for(size_t i=0;i<count;++i){
+        uint64_t a=0,b=0;
+        int64_t s=0,d=0;
+        FillFileMeta(source,from,false,a,s);
+        FillFileMeta(target,to,false,b,d);
+        assert(a && b && s>0 && d>0 && s<=d);
+    }
     if(batch)for(size_t i=0;i<count;++i)pairs.Add(from,to);
     for(size_t i=0;i<count;++i){
         if(batch)assert(pairs.Check(i)==-1);
@@ -54,21 +67,22 @@ void compare(ADBDevice& src, ADBDevice& dst, size_t count, bool batch){
         }
     }
     const auto elapsed=std::chrono::steady_clock::now()-start;
-    assert(src.calls==dst.calls && src.calls==(batch?(count+63)/64:count));
+    assert(src.calls==dst.calls && src.calls==(batch?(count+63)/64:count)+(dialog?2*count:0));
     printf("%s pairs=%zu commands=%zu time_ms=%.2f\n",batch?"batch":"single",count,
            src.calls+dst.calls,std::chrono::duration<double,std::milli>(elapsed).count());
     fflush(stdout);
 }
 int main(int argc,char** argv){
     assert(chdir(argv[1])==0);
-    if(argc==5){
-        ADBDevice src(argv[2]),dst(argv[2]);
+    if(argc==6){
+        auto src=std::make_shared<ADBDevice>(argv[2]),dst=std::make_shared<ADBDevice>(argv[2]);
+        const bool dialog=atoi(argv[5]);
         // Warm both persistent shells. Read only the two fixed system files.
-        auto s=GetAdbMtime(src,"/system/bin/sh"),d=GetAdbMtime(dst,"/system/bin/toybox");
+        auto s=GetAdbMtime(*src,"/system/bin/sh"),d=GetAdbMtime(*dst,"/system/bin/toybox");
         if(s<=0 || d<=0 || s>d){fprintf(stderr,"Target does not fit the skip workload\n");return 2;}
         for(int i=0;i<atoi(argv[4]);++i){
-            compare(src,dst,atoi(argv[3]),i%2!=0);
-            compare(src,dst,atoi(argv[3]),i%2==0);
+            compare(src,dst,atoi(argv[3]),i%2!=0,dialog);
+            compare(src,dst,atoi(argv[3]),i%2==0,dialog);
         }
         return 0;
     }
@@ -126,6 +140,8 @@ if __name__ == '__main__':
     parser.add_argument('--serial', required=True, help='Android device or emulator from adb devices')
     parser.add_argument('--pairs', type=int, default=1000)
     parser.add_argument('--runs', type=int, default=3)
+    parser.add_argument('--include-dialog-metadata',action='store_true',
+                        help='Also time size and date reads for both dialog rows')
     args = parser.parse_args()
     if not args.serial or min(args.pairs,args.runs) < 1:
         parser.error('Supply a serial and positive counts')
@@ -135,5 +151,6 @@ if __name__ == '__main__':
         cpp.write_text(source)
         subprocess.run([os.environ.get('CXX','clang++'), '-std=c++17','-O2','-I'+str(ROOT),
                         str(cpp),'-o',str(exe),'-lutil','-pthread'],check=True)
-        subprocess.run([str(exe),tmp,args.serial,str(args.pairs),str(args.runs)],check=True,
+        subprocess.run([str(exe),tmp,args.serial,str(args.pairs),str(args.runs),
+                        str(int(args.include_dialog_metadata))],check=True,
                        timeout=60+args.runs*args.pairs)
