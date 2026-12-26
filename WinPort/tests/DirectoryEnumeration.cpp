@@ -373,9 +373,15 @@ namespace
 		struct stat approved{};
 		Require(lstat(target.c_str(), &approved) == 0, "capture the approved hardlink target");
 		auto readOnly = fs::perms::owner_read | fs::perms::owner_exec;
-		if (inheritGroup)
+		if (inheritGroup) {
+			// A temporary directory can inherit a group the user does not belong
+			// to (e.g. wheel under /tmp). chmod may then silently drop setgid.
+			Require(chown(directory.c_str(), static_cast<uid_t>(-1), getegid()) == 0,
+					"assign fixture to the effective group");
 			readOnly |= fs::perms::set_gid;
+		}
 		fs::permissions(directory, readOnly);
+		Require(fs::status(directory).permissions() == readOnly, "fixture did not retain the requested mode");
 		const int result = ReplaceHardLinkNative(source.c_str(), target.c_str(), approved);
 		const auto after = fs::status(directory).permissions();
 		fs::permissions(directory, fs::perms::owner_all);

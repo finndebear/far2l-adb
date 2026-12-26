@@ -52,6 +52,18 @@ static void TM2Systemtime(LPSYSTEMTIME lpSystemTime, const struct tm *ptm)
 	lpSystemTime->wMilliseconds = 0;
 }
 
+static void Systemtime2TM(const SYSTEMTIME *lpSystemTime, struct tm *ptm)
+{
+	ptm->tm_sec = lpSystemTime->wSecond;
+	ptm->tm_min = lpSystemTime->wMinute;
+	ptm->tm_hour = lpSystemTime->wHour;
+	ptm->tm_mday = lpSystemTime->wDay;
+	ptm->tm_mon = lpSystemTime->wMonth - 1;
+	ptm->tm_year = lpSystemTime->wYear - 1900;
+	ptm->tm_wday = lpSystemTime->wDayOfWeek;
+}
+
+
 WINPORT_DECL(GetLocalTime, VOID, (LPSYSTEMTIME lpSystemTime))
 {
 	time_t now = time(NULL);
@@ -130,7 +142,7 @@ WINPORT_DECL(SystemTimeToFileTime, BOOL, (const SYSTEMTIME *lpSystemTime, LPFILE
 		lpSystemTime->wHour > 23 ||
 		lpSystemTime->wMonth < 1 || lpSystemTime->wMonth > 12 ||
 		lpSystemTime->wDay < 1 ||
-		lpSystemTime->wDay > MonthLengths [ lpSystemTime->wMonth ==2 || IsLeapYear(lpSystemTime->wYear)] [ lpSystemTime->wMonth - 1] ||
+		lpSystemTime->wDay > MonthLengths [ IsLeapYear(lpSystemTime->wYear)] [ lpSystemTime->wMonth - 1] ||
 		lpSystemTime->wYear < 1601 ) return FALSE;
 
 	/* now calculate a day count from the date
