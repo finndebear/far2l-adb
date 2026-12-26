@@ -13,13 +13,16 @@ struct ApprovedDestination
 	ino_t inode{};
 	bool exists = false;
 	bool watch_version = false;
-	timespec changed{};
+	timespec changed{}, modified{};
+	off_t size{};
+	mode_t mode{};
 	mode_t permissions = 0600;
 
 	ApprovedDestination() = default;
 	explicit ApprovedDestination(const struct stat &s) : device(s.st_dev), inode(s.st_ino), exists(true) {}
 	static ApprovedDestination Version(const struct stat &s, bool preserve_permissions = false);
 	bool Matches(const std::string &path) const;
+	bool MatchesAfterRename(const std::string &path) const;
 };
 
 // Stage a complete local result on the same filesystem as its destination.
@@ -31,6 +34,8 @@ class StagedFile
 	ApprovedDestination _approved;
 	bool _keep_backup = false;
 
+	bool CommitVersion(bool remove);
+
 public:
 	explicit StagedFile(const std::string &destination, ApprovedDestination approved = {});
 	~StagedFile();
@@ -41,6 +46,7 @@ public:
 	const std::string &Path() const { return _path; }
 	const std::string &Directory() const { return _directory; }
 	bool Publish();
+	bool RemoveApproved();
 };
 
 bool IsLocalFileName(std::string_view name);

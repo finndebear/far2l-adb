@@ -268,7 +268,9 @@ static bool SaveFile(int idx, const std::wstring &content) {
     return false;
   }
   if (content.empty()) {
-    if (!version.exists || unlink(local_path.c_str()) == 0) return true;
+    if (!version.exists) return true;
+    StagedFile pending(local_path, version);
+    if (pending && pending.RemoveApproved()) return true;
   } else if (WriteFileAtomically(local_path, Wide2MB(content.c_str()), version)) {
     return true;
   }

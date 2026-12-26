@@ -3,15 +3,28 @@ import sys
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'testing/perf-regressions'))
-from common import check, section
+from common import ROOT, check, section
 
 backup = section('plugins/memo/src/memo.cpp', 'static bool ReadTextFile(', 'static bool UpdateGlobalMacro(')
 save = section('plugins/memo/src/memo.cpp', 'static ApprovedDestination g_versions', 'static std::wstring GetMemoText(')
 save_as = section('plugins/memo/src/memo.cpp', 'static void SaveAs(', 'SHAREDSYMBOL int WINAPI ConfigureW(')
 switch = section('plugins/memo/src/memo.cpp', 'static void SwitchToMemo(', '// Expand a leading')
 close = section('plugins/memo/src/memo.cpp', '  if (Msg == DN_CLOSE)', '  return g_far.DefDlgProc')
-check('Memo preserves disk and editor text after a short write', r'''
-#include "utils/src/StagedFile.cpp"
+# Schedule a second writer at the filesystem boundary, after the final
+# preflight check. The filesystem calls and rollback are the production code.
+stage = (ROOT / 'utils/src/StagedFile.cpp').read_text()
+stage = stage.replace('if (!_approved.Matches(_destination)) return false;',
+                      'if (!_approved.Matches(_destination)) return false; before_claim();')
+stage = stage.replace('if (_approved.MatchesAfterRename(previous))',
+                      'after_claim(); if (_approved.MatchesAfterRename(previous))')
+stage = stage.replace('static int RenameWithFlags(const char *from, const char *to, bool swap)\n{',
+                      'static int RenameWithFlags(const char *from, const char *to, bool swap)\n{'
+                      'if (portable) {errno=ENOTSUP;return -1;}')
+check('Memo preserves external edits at save/delete and editor text after a short write', r'''
+#include <functional>
+bool portable=false;
+std::function<void()> before_claim=[]{}, after_claim=[]{};
+''' + stage + r'''
 #include <cassert>
 #include <fstream>
 #include <iterator>
@@ -85,6 +98,45 @@ int main(int argc, char** argv) {
     assert(LoadFile(0,g_loadedContent));
     std::ofstream("memo.txt") << "external changes";
     assert(!SaveFile(0,L"new") && !SaveFile(0,L"") && ReadMemo()=="external changes");
+    for(bool fallback:{false,true}) {
+        portable=fallback;
+        for(auto text:{L"",L"new content"}) {
+            for(bool same_inode:{false,true}){
+                std::ofstream("memo.txt") << "original";
+                assert(LoadFile(0,g_loadedContent));
+                before_claim=[&]{
+                    if(!same_inode)assert(!rename("memo.txt","prior"));
+                    std::ofstream("memo.txt") << "racing edit";
+                };
+                assert(!SaveFile(0,text) && ReadMemo()=="racing edit");
+                before_claim=[]{};
+            }
+            assert(LoadFile(0,g_loadedContent));
+            assert(SaveFile(0,text));
+            if (*text) assert(ReadMemo()=="new content");
+            else assert(access("memo.txt",F_OK)!=0 && errno==ENOENT);
+        }
+    }
+    portable=false;
+    for(const auto& item:std::filesystem::directory_iterator("."))
+        assert(item.path().filename().string().find(".far2l-stage-")!=0);
+    // A racing replacement followed by another arrival must preserve both.
+    assert(LoadFile(0,g_loadedContent));
+    before_claim=[]{
+        assert(!rename("memo.txt","prior"));
+        std::ofstream("memo.txt")<<"first";
+    };
+    after_claim=[]{std::ofstream("memo.txt")<<"second";};
+    assert(!SaveFile(0,L"") && ReadMemo()=="second");
+    before_claim=after_claim=[]{};
+    int recovered=0;
+    for(const auto& item:std::filesystem::directory_iterator(".")){
+        if(item.path().filename().string().find(".far2l-stage-")!=0)continue;
+        std::ifstream saved(item.path()/"previous");std::string value;
+        assert(saved>>value && value=="first");
+        ++recovered;
+    }
+    assert(recovered==1);
     std::ofstream("memo.txt") << "original";
     assert(LoadFile(0,g_loadedContent));
     save_errors = 0;
