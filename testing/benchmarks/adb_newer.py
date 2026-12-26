@@ -74,6 +74,24 @@ void compare(std::shared_ptr<ADBDevice> source,std::shared_ptr<ADBDevice> target
 }
 int main(int argc,char** argv){
     assert(chdir(argv[1])==0);
+    if(argc==3){
+        ADBDevice device(argv[2]);
+        std::vector<std::string> paths;
+        for(int i=0;i<129;++i)paths.push_back(i%2?"/system/bin/sh":"/system/bin/toybox");
+        std::vector<ADBDevice::Destination> out;
+        if(!device.QueryDestinations(paths,out) || out.size()!=paths.size() || device.calls!=3)
+            return 2;
+        for(size_t i=0;i<out.size();++i)
+            if(!out[i].size || out[i].version.empty() || out[i].version!=out[i%2].version)return 3;
+        if(device.CheckDestination(paths.front(),out.front())!=0)return 4;
+        auto stale=out.front();
+        stale.version+="changed";
+        if(device.CheckDestination(paths.front(),stale)!=EBUSY)return 5;
+        if(!device.QueryDestinations({paths.front(),"/system/bin/far2l missing ' probe",paths.back()},out)
+                || out.size()!=3 || !out[1].version.empty() || !out[0].size || !out[2].size)return 6;
+        puts("ADB device: ordered metadata, missing path and stale destination passed");
+        return 0;
+    }
     if(argc==6){
         auto src=std::make_shared<ADBDevice>(argv[2]),dst=std::make_shared<ADBDevice>(argv[2]);
         const bool dialog=atoi(argv[5]);
@@ -138,6 +156,7 @@ def regression():
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--serial', required=True, help='Android device or emulator from adb devices')
+    parser.add_argument('--probe', action='store_true', help='read-only device validation without timing')
     parser.add_argument('--pairs', type=int, default=1000)
     parser.add_argument('--runs', type=int, default=3)
     parser.add_argument('--include-dialog-metadata',action='store_true',
@@ -151,6 +170,7 @@ if __name__ == '__main__':
         cpp.write_text(source)
         subprocess.run([os.environ.get('CXX','clang++'), '-std=c++17','-O2','-I'+str(ROOT),
                         str(cpp),'-o',str(exe),'-lutil','-pthread'],check=True)
-        subprocess.run([str(exe),tmp,args.serial,str(args.pairs),str(args.runs),
-                        str(int(args.include_dialog_metadata))],check=True,
-                       timeout=60+args.runs*args.pairs)
+        command = [str(exe), tmp, args.serial]
+        if not args.probe:
+            command.extend([str(args.pairs), str(args.runs), str(int(args.include_dialog_metadata))])
+        subprocess.run(command, check=True, timeout=90 if args.probe else 60+args.runs*args.pairs)
