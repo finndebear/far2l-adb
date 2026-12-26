@@ -34,6 +34,7 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "headers.hpp"
 
 #include "dizlist.hpp"
+#include "InterThreadCall.hpp"
 #include "lang.hpp"
 #include "savescr.hpp"
 #include "TPreRedrawFunc.hpp"
@@ -46,24 +47,19 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "filestr.hpp"
 #include "codepage.hpp"
 #include "cache.hpp"
+#include "CopyDestination.hpp"
 
-static int _cdecl SortDizIndex(const void *el1, const void *el2, void *context);
-static int _cdecl SortDizSearch(const void *key, const void *elem);
-struct DizSearchKey
+bool DizList::NameLess::operator()(std::wstring_view a, std::wstring_view b) const
 {
-	const wchar_t *Str;
-	const int Len;
-	const DizRecord *Data;
-};
+	const int cmp = StrCmpNI(a.data(), b.data(), std::min(a.size(), b.size()));
+	return cmp ? cmp < 0 : a.size() < b.size();
+}
 
 DizList::DizList()
 	:
 	DizData(nullptr),
 	DizCount(0),
-	IndexData(nullptr),
-	IndexCount(0),
 	Modified(false),
-	NeedRebuild(true),
 	OrigCodePage(CP_AUTODETECT),
 	AnsiBuf(nullptr)
 {}
@@ -77,6 +73,8 @@ DizList::~DizList()
 
 void DizList::Reset()
 {
+	ChangedNames.clear();
+	Index.clear();
 	if (DizData) {
 		for (int I = 0; I < DizCount; I++)
 			free(DizData[I].DizText);
@@ -87,12 +85,7 @@ void DizList::Reset()
 	DizData = nullptr;
 	DizCount = 0;
 
-	free(IndexData);
-
-	IndexData = nullptr;
-	IndexCount = 0;
 	Modified = false;
-	NeedRebuild = true;
 	OrigCodePage = CP_AUTODETECT;
 }
 
@@ -101,7 +94,7 @@ void DizList::PR_ReadingMsg()
 	Message(0, 0, L"", Msg::ReadingDiz);
 }
 
-void DizList::Read(const wchar_t *Path, const wchar_t *DizName, bool silent)
+bool DizList::Read(const wchar_t *Path, const wchar_t *DizName, bool silent)
 {
 	Reset();
 	std::unique_ptr<TPreRedrawFuncGuard> preRedrawFuncGuard;
@@ -128,10 +121,13 @@ void DizList::Read(const wchar_t *Path, const wchar_t *DizName, bool silent)
 		}
 
 		File DizFile;
-        FAR_FIND_DATA_EX FindData;
-        if (apiGetFindDataEx(strDizFileName, FindData, FIND_FILE_FLAG_CASE_INSENSITIVE) &&
-            DizFile.Open(FindData.strFileName, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING)) {
-            strDizFileName=FindData.strFileName;
+		FAR_FIND_DATA_EX FindData;
+		if (apiGetFindDataEx(strDizFileName, FindData, FIND_FILE_FLAG_CASE_INSENSITIVE)) {
+			// FindFile reports the matched basename, including its on-disk case.
+			strDizFileName.Truncate(PointToName(strDizFileName) - strDizFileName.CPtr());
+			strDizFileName += PointToName(FindData.strFileName);
+			if (!DizFile.Open(strDizFileName, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING))
+				return false;
 			GetFileString GetStr(DizFile);
 			wchar_t *DizText;
 			int DizLength;
@@ -153,14 +149,13 @@ void DizList::Read(const wchar_t *Path, const wchar_t *DizName, bool silent)
 
 				RemoveTrailingSpaces(DizText);
 
-				if (*DizText)
-					AddRecord(DizText);
+				if (*DizText && !AddRecord(DizText)) return false;
 			}
 
 			OrigCodePage = CodePage;
 			Modified = false;
 			DizFile.Close();
-			return;
+			return true;
 		}
 
 		if (DizName)
@@ -169,6 +164,7 @@ void DizList::Read(const wchar_t *Path, const wchar_t *DizName, bool silent)
 
 	Modified = false;
 	strDizFileName.Clear();
+	return true;
 }
 
 bool DizList::AddRecord(const wchar_t *DizText)
@@ -207,8 +203,10 @@ bool DizList::AddRecord(const wchar_t *DizText)
 		}
 	}
 
-	DizData[DizCount].Deleted = false;
-	NeedRebuild = true;
+	auto &record = DizData[DizCount];
+	record.Deleted = false;
+	if (record.NameLength)
+		Index.emplace(std::wstring_view(record.DizText + record.NameStart, record.NameLength), DizCount);
 	Modified = true;
 	DizCount++;
 	return true;
@@ -285,107 +283,16 @@ int DizList::GetDizPos(const wchar_t *Name, int *TextPos)
 	if (!DizData || !*Name)
 		return -1;
 
-	if (NeedRebuild)
-		BuildIndex();
-
-	DizSearchKey Key = {Name, StrLength(Name), DizData};
-	int *DestIndex = (int *)bsearch(&Key, IndexData, IndexCount, sizeof(*IndexData), SortDizSearch);
-
-	if (DestIndex) {
-		if (TextPos) {
-			*TextPos = DizData[*DestIndex].NameStart + DizData[*DestIndex].NameLength;
-
-			if (DizData[*DestIndex].NameStart && DizData[*DestIndex].DizText[*TextPos] == L'\"')
-				(*TextPos)++;
-		}
-
-		return *DestIndex;
+	auto it = Index.find(Name);
+	if (it == Index.end() && !wcschr(Name, L'.'))
+		it = Index.find(std::wstring(Name) + L'.');
+	if (it == Index.end()) return -1;
+	const auto &record = DizData[it->second];
+	if (TextPos) {
+		*TextPos = record.NameStart + record.NameLength;
+		if (record.NameStart && record.DizText[*TextPos] == L'"') ++*TextPos;
 	}
-
-	return -1;
-}
-
-void DizList::BuildIndex()
-{
-	if (!IndexData || IndexCount != DizCount) {
-		if (IndexData)
-			free(IndexData);
-
-		if (!(IndexData = (int *)malloc(DizCount * sizeof(int)))) {
-			Reset();
-			return;
-		}
-
-		IndexCount = DizCount;
-	}
-
-	for (int I = 0; I < IndexCount; I++)
-		IndexData[I] = I;
-
-	far_qsortex((void *)IndexData, IndexCount, sizeof(*IndexData), SortDizIndex, DizData);
-	NeedRebuild = false;
-}
-
-int _cdecl SortDizIndex(const void *el1, const void *el2, void *context)
-{
-	const DizRecord *Data = static_cast<const DizRecord *>(context);
-	const DizRecord &Record1 = Data[*static_cast<const int *>(el1)];
-	const DizRecord &Record2 = Data[*static_cast<const int *>(el2)];
-	const wchar_t *Diz1 = Record1.DizText + Record1.NameStart;
-	const wchar_t *Diz2 = Record2.DizText + Record2.NameStart;
-	int Len1 = Record1.NameLength;
-	int Len2 = Record2.NameLength;
-	int CmpCode = StrCmpNI(Diz1, Diz2, Min(Len1, Len2));
-
-	if (!CmpCode) {
-		if (Len1 > Len2)
-			return 1;
-
-		if (Len1 < Len2)
-			return -1;
-
-		// for equal names, deleted is bigger
-		bool Del1 = Record1.Deleted;
-		bool Del2 = Record2.Deleted;
-
-		if (Del1 && !Del2)
-			return 1;
-
-		if (Del2 && !Del1)
-			return -1;
-	}
-
-	return CmpCode;
-}
-
-int _cdecl SortDizSearch(const void *key, const void *elem)
-{
-	const DizSearchKey &Key = *static_cast<const DizSearchKey *>(key);
-	const DizRecord &Record = Key.Data[*static_cast<const int *>(elem)];
-	const wchar_t *SearchName = Key.Str;
-	const wchar_t *DizName = Record.DizText + Record.NameStart;
-	int DizNameLength = Record.NameLength;
-	int NameLength = Key.Len;
-	int CmpCode = StrCmpNI(SearchName, DizName, Min(DizNameLength, NameLength));
-
-	if (!CmpCode) {
-		if (NameLength > DizNameLength)
-			return 1;
-
-		if (NameLength + 1 < DizNameLength)
-			return -1;
-
-		// filename == filename.
-		if (NameLength + 1 == DizNameLength
-				&& !(DizName[NameLength] == L'.' && wcschr(DizName, L'.') == &DizName[NameLength]))
-			return -1;
-
-		// for equal names, deleted is bigger so deleted items are never matched
-		if (Record.Deleted)
-			return -1;
-	}
-
-	return CmpCode;
+	return it->second;
 }
 
 bool DizList::DeleteDiz(const wchar_t *Name)
@@ -395,6 +302,10 @@ bool DizList::DeleteDiz(const wchar_t *Name)
 	if (DizPos == -1)
 		return false;
 
+	ChangedNames.emplace_back(Name);
+	const auto &record = DizData[DizPos];
+	auto it = Index.find(std::wstring_view(record.DizText + record.NameStart, record.NameLength));
+	if (it != Index.end()) Index.erase(it);
 	DizData[DizPos++].Deleted = true;
 
 	while (DizPos < DizCount) {
@@ -406,11 +317,35 @@ bool DizList::DeleteDiz(const wchar_t *Name)
 	}
 
 	Modified = true;
-	NeedRebuild = true;
 	return true;
 }
 
 bool DizList::Flush(const wchar_t *Path, const wchar_t *DizName)
+{
+	if (!Modified) return true;
+	// Plugin exports write a complete description list to a new temporary file.
+	if (DizName || !Path || !*Path) return Write(Path, DizName);
+
+	// Serialize the read/merge/write transaction with panel edits and other jobs.
+	// No worker holds a filesystem lock while Far is displaying an error dialog.
+	return InterThreadCall<bool>([&]() {
+		DizList latest;
+		if (!latest.Read(Path, nullptr, true)) return false;
+		for (const auto &name : ChangedNames) {
+			if (GetDizPosEx(name.c_str(), nullptr) < 0)
+				latest.DeleteDiz(name.c_str());
+			else if (!CopyDiz(name.c_str(), name.c_str(), &latest))
+				return false;
+		}
+		if (!latest.Write(Path, nullptr)) return false;
+		latest.GetDizName(strDizFileName);
+		Modified = false;
+		ChangedNames.clear();
+		return true;
+	});
+}
+
+bool DizList::Write(const wchar_t *Path, const wchar_t *DizName)
 {
 	if (!Modified)
 		return true;
@@ -439,23 +374,23 @@ bool DizList::Flush(const wchar_t *Path, const wchar_t *DizName)
 			}
 		}
 
-		if (!(FileAttr & FILE_ATTRIBUTE_READONLY)) {
-			apiSetFileAttributes(strDizFileName, FILE_ATTRIBUTE_ARCHIVE);
-		} else {
+		if (FileAttr & FILE_ATTRIBUTE_READONLY) {
 			Message(MSG_WARNING, 1, Msg::Error, Msg::CannotUpdateDiz, Msg::CannotUpdateRODiz, Msg::Ok);
 			return false;
 		}
 	}
 
-	File DizFile;
-
+	SaveDestination destination;
 	bool AnyError = false;
 
 	bool EmptyDiz = true;
-	// Don't use CreationDisposition=CREATE_ALWAYS here - it's kills alternate streams
-	if (DizCount
-			&& DizFile.Open(strDizFileName, GENERIC_WRITE, FILE_SHARE_READ, nullptr,
-					FileAttr == INVALID_FILE_ATTRIBUTES ? CREATE_NEW : TRUNCATE_EXISTING)) {
+	if (DizCount) {
+		if (!destination.Prepare(strDizFileName.GetMB(), FileAttr == INVALID_FILE_ATTRIBUTES))
+			return false;
+		File DizFile;
+		if (!DizFile.Open(StrMB2Wide(destination.WritePath()).c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+				CREATE_NEW))
+			return false;
 		UINT CodePage = Opt.Diz.SaveInUTF ? CP_UTF8 : (Opt.Diz.AnsiByDefault ? CP_ACP : CP_OEMCP);
 
 		CachedWrite Cache(DizFile);
@@ -467,61 +402,48 @@ bool DizList::Flush(const wchar_t *Path, const wchar_t *DizName)
 			}
 		}
 
-		if (!AnyError) {
-			for (int I = 0; I < DizCount; I++) {
-				if (!DizData[I].Deleted) {
-					DWORD Size = (DizData[I].DizLength + 1) * (CodePage == CP_UTF8 ? 3 : 1);	// UTF-8, up to 3 bytes per char support
-					char *lpDizText = new (std::nothrow) char[Size];
-					if (lpDizText) {
-						int BytesCount = WINPORT(WideCharToMultiByte)(CodePage, 0, DizData[I].DizText,
-								DizData[I].DizLength + 1, lpDizText, Size, nullptr, nullptr);
-						if (BytesCount > 1) {
-							if (Cache.Write(lpDizText, BytesCount - 1)) {
-								EmptyDiz = false;
-							} else {
-								AnyError = true;
-								break;
-							}
-							if (!Cache.Write("\r\n", 2)) {
-								AnyError = true;
-								break;
-							}
-						}
-						delete[] lpDizText;
-					}
-				}
-			}
-		}
-
-		if (!AnyError) {
-			if (!Cache.Flush()) {
+		for (int I = 0; I < DizCount && !AnyError; I++) {
+			const auto &entry = DizData[I];
+			if (entry.Deleted) continue;
+			const auto size = WINPORT(WideCharToMultiByte)(CodePage, 0, entry.DizText,
+					entry.DizLength + 1, nullptr, 0, nullptr, nullptr);
+			std::unique_ptr<char[]> text(size > 0 ? new (std::nothrow) char[size] : nullptr);
+			if (!text || WINPORT(WideCharToMultiByte)(CodePage, 0, entry.DizText,
+					entry.DizLength + 1, text.get(), size, nullptr, nullptr) != size) {
 				AnyError = true;
+				break;
+			}
+			if (size > 1) {
+				AnyError = !Cache.Write(text.get(), size - 1) || !Cache.Write("\r\n", 2);
+				EmptyDiz = false;
 			}
 		}
 
-		DizFile.Close();
+		if (!AnyError && !Cache.Flush()) AnyError = true;
+		if (!DizFile.Close()) AnyError = true;
 	}
 
-	if (!EmptyDiz && !AnyError) {
+	if (AnyError || (!EmptyDiz && !destination.Publish())) {
+		Message(MSG_WARNING | MSG_ERRORTYPE, 1, Msg::Error, Msg::CannotUpdateDiz, Msg::Ok);
+		return false;
+	}
+	if (!EmptyDiz) {
 		if (FileAttr == INVALID_FILE_ATTRIBUTES) {
 			FileAttr = FILE_ATTRIBUTE_ARCHIVE | (Opt.Diz.SetHidden ? FILE_ATTRIBUTE_HIDDEN : 0);
 		}
 		apiSetFileAttributes(strDizFileName, FileAttr);
-	} else {
-		apiDeleteFile(strDizFileName);
-		if (AnyError) {
-			Message(MSG_WARNING | MSG_ERRORTYPE, 1, Msg::Error, Msg::CannotUpdateDiz, Msg::Ok);
-			return false;
-		}
+	} else if (FileAttr != INVALID_FILE_ATTRIBUTES && !apiDeleteFile(strDizFileName)) {
+		return false;
 	}
 
 	Modified = false;
+	ChangedNames.clear();
 	return true;
 }
 
 bool DizList::AddDizText(const wchar_t *Name, const wchar_t *DizText)
 {
-	DeleteDiz(Name);
+	if (!DeleteDiz(Name)) ChangedNames.emplace_back(Name);
 	FARString strQuotedName = Name;
 	QuoteSpaceOnly(strQuotedName);
 	FormatString FString;
@@ -541,13 +463,13 @@ bool DizList::CopyDiz(const wchar_t *Name, const wchar_t *DestName, DizList *Des
 	while (IsSpace(DizData[DizPos].DizText[TextPos]))
 		TextPos++;
 
-	DestDiz->AddDizText(DestName, &DizData[DizPos].DizText[TextPos]);
+	if (!DestDiz->AddDizText(DestName, &DizData[DizPos].DizText[TextPos])) return false;
 
 	while (++DizPos < DizCount) {
 		if (*DizData[DizPos].DizText && !IsSpace(DizData[DizPos].DizText[0]))
 			break;
 
-		DestDiz->AddRecord(DizData[DizPos].DizText);
+		if (!DestDiz->AddRecord(DizData[DizPos].DizText)) return false;
 	}
 
 	return true;

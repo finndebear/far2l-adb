@@ -1,4 +1,5 @@
 #pragma once
+#include <unordered_set>
 
 /*
 copy.hpp
@@ -33,6 +34,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 */
 
+#include "CopyBufferSizer.hpp"
 #include "dizlist.hpp"
 #include "udlist.hpp"
 #include "flink.hpp"
@@ -134,22 +136,25 @@ struct ShellCopyBuffer
 	DWORD Size;
 
 private:
-	char *const Buffer;
+	std::unique_ptr<char[]> Buffer;
 
 public:
-	char *const Ptr;
+	char *Ptr = nullptr;
+	bool EnsureAllocated();
 };
 
-struct VerifiedMoveResume
+struct VerifiedMove
 {
 	FARString Destination;
 	struct stat SourceEntry, Source, Target;
+	bool RefreshPublishedTarget();
 };
 
 class ShellFileTransfer
 {
 	const wchar_t *_SrcName;
 	const FARString &_strDestName;
+	const FARString &_writePath;
 	ShellCopyBuffer &_CopyBuffer;
 	COPY_FLAGS &_Flags;
 	ShellCopyProgressState &_ProgressState;
@@ -160,10 +165,11 @@ class ShellFileTransfer
 	uint64_t _ResumeOffset = 0;
 	DWORD _DstFlags    = 0;
 	DWORD _ModeToCreateWith = 0;
-	struct stat _MoveResumeSourceEntry{};
+	struct stat _MoveSourceEntry{};
+	std::optional<struct stat> _MoveSourceAtOpen;
 	std::optional<struct stat> _MoveResumeSource;
 	mode_t _ResumeTargetMode = 0;
-	std::optional<VerifiedMoveResume> _EmptyMoveResume;
+	std::optional<VerifiedMove> _EmptyMoveResume;
 	class ResumeDestinationMode;
 	std::unique_ptr<ResumeDestinationMode> _ResumePermissions;
 
@@ -171,12 +177,12 @@ class ShellFileTransfer
 	bool _LastWriteWasHole = false;
 	bool _SourceAtEnd = false;
 	bool _WroteDestination = false;
-#ifdef __linux__
-	bool _TryCopyFileRange = true;
-#endif
 	bool _TrySparseSeek = true;
 	uint64_t _SparseProbeAfter = 0;
 	bool _Done             = false;
+	bool _UseCOW;
+	bool _DiscardOnFailure;
+	CopyBufferSizer _BufferSizer;
 	std::unique_ptr<ShellCopyFileExtendedAttributes> _XAttrCopyPtr;
 
 	void Undo();
@@ -189,18 +195,19 @@ class ShellFileTransfer
 
 public:
 	ShellFileTransfer(const wchar_t *SrcName, const FAR_FIND_DATA_EX &SrcData, const FARString &strDestName,
-			bool Append, bool Resume, ShellCopyBuffer &CopyBuffer, COPY_FLAGS &Flags,
-			ShellCopyProgressState &ProgressState, const std::function<int()> &TakeSource, const FAR_FIND_DATA_EX *resumeTarget);
+			const FARString &writePath, bool createNew, bool Append, bool Resume,
+			ShellCopyBuffer &CopyBuffer, COPY_FLAGS &Flags, ShellCopyProgressState &ProgressState,
+			const std::function<int()> &TakeSource, const FAR_FIND_DATA_EX *resumeTarget);
 	~ShellFileTransfer();
 
-	std::optional<VerifiedMoveResume> Do(bool copyResumeAccessMode);
+	std::optional<VerifiedMove> Do(bool copyResumeAccessMode);
 };
 
 class ShellCopy
 {
 	COPY_FLAGS Flags;
+	std::optional<VerifiedMove> MoveBeforeDelete;
 	ShellCopyProgressState ProgressState;
-	std::optional<VerifiedMoveResume> ResumeBeforeDelete;
 	Panel *SrcPanel, *DestPanel;
 	int SrcPanelMode, DestPanelMode;
 	DizList DestDiz;
@@ -230,6 +237,10 @@ class ShellCopy
 	bool CopyTotalsCalculated{false};
 	FARString SourceDir;
 	std::vector<FARString> OperationItems;
+	std::unordered_set<std::wstring> CompletedSelection;
+	bool TrackSelection = false;
+	void CompleteSelection(const FARString &name);
+	void ApplyCompletedSelection();
 	std::vector<FARString> OperationDestinations;
 	struct TreeUpdate
 	{

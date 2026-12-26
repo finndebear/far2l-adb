@@ -56,7 +56,44 @@ def start_copy(terminal):
     terminal.send(b"\r")
 
 
-def run(executable, scenario):
+def run_concurrent(executable):
+    with tempfile.TemporaryDirectory(prefix="far2l-f5-concurrent-") as temporary:
+        root = pathlib.Path(temporary).resolve()
+        left, right = root / "left", root / "right"
+        left.mkdir()
+        right.mkdir()
+        make_files(left / "first", 256)
+        make_files(left / "second", 160, 300)
+        options = ["-set:Language.Main=English", "-set:System.SmallCopyWorkers=4"]
+        terminal = Terminal(executable, root / "profile", left, right, None, options)
+        try:
+            terminal.select_first()
+            terminal.drain(0.03)
+            start_copy(terminal)
+            terminal.wait_for(b"Abort")
+            wait_until(terminal, lambda: "SmallFileCopy: batch started" in terminal.log.read_text(),
+                       "the first batch to start")
+            terminal.send(b"\r")  # The default button moves the copy into the background.
+            terminal.drain(0.10)
+            terminal.send(b"\x1b[B")
+            terminal.drain(0.03)
+            start_copy(terminal)
+            wait_until(terminal, lambda: terminal.log.read_text().count("BackgroundTaskFinished('CP')") == 2,
+                       "both jobs to finish")
+            if "SmallFileCopy: worker total 8" not in terminal.log.read_text():
+                raise RuntimeError("the two worker pools did not overlap")
+            if manifest(left) != manifest(right) or any(right.rglob(STAGED)):
+                raise RuntimeError("concurrent F5 left incorrect data or temporary files")
+            print("concurrent: two F5 jobs shared eight workers and copied 416 files", flush=True)
+        except Exception:
+            if terminal.log.exists():
+                print(terminal.log.read_text(errors="replace")[-4000:], file=sys.stderr)
+            raise
+        finally:
+            terminal.close()
+
+
+def run(executable, scenario, batch_selected):
     with tempfile.TemporaryDirectory(prefix="far2l-f5-") as temporary:
         root = pathlib.Path(temporary).resolve()
         left, right = root / "left", root / "right"
@@ -104,7 +141,7 @@ def run(executable, scenario):
             if env is not None:
                 wait_until(terminal, lambda: "SmallFileCopy: publication paused" in terminal.log.read_text(),
                            "the batch to stop before publication")
-            elif (not selected) and scenario not in ("skip", "replace-source"):
+            elif (not selected or batch_selected) and scenario not in ("skip", "replace-source"):
                 wait_until(terminal, lambda: "SmallFileCopy: batch started" in terminal.log.read_text(),
                            "the parallel batch to start")
 
@@ -206,22 +243,29 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("far2l", type=pathlib.Path)
     scenarios = ("integrity", "nested", "selected", "skip", "overwrite", "replace-source",
-                 "replace-queued-source", "replace-queued-with-link", "replace-queued-with-directory-link", "cancel")
+                 "replace-queued-source", "replace-queued-with-link", "replace-queued-with-directory-link", "cancel", "concurrent")
     staged_failures = ("staged-write", "staged-close")
     linux_cases = (*staged_failures, "replace-staged-source")
+    parser.add_argument("--background-copy", action="store_true",
+                        help="also check selected files in the pool and concurrent operations")
     parser.add_argument("--scenario", choices=scenarios + linux_cases)
     args = parser.parse_args()
     executable = str(args.far2l.resolve(strict=True))
     os.environ["FAR2L_TEST_SMALL_COPY_DELAY_MS"] = "35"
     os.environ["FAR2L_TEST_PANEL_PROFILE"] = "1"
+    if not args.background_copy:
+        scenarios = tuple(s for s in scenarios if s != "concurrent")
     if sys.platform.startswith("linux"):
         scenarios += linux_cases
     for scenario in (args.scenario,) if args.scenario else scenarios:
-        if scenario in staged_failures:
-            os.environ["FAR2L_TEST_SMALL_COPY_FAILURE"] = scenario.removeprefix("staged-")
+        if scenario == "concurrent":
+            run_concurrent(executable)
         else:
-            os.environ.pop("FAR2L_TEST_SMALL_COPY_FAILURE", None)
-        run(executable, scenario)
+            if scenario in staged_failures:
+                os.environ["FAR2L_TEST_SMALL_COPY_FAILURE"] = scenario.removeprefix("staged-")
+            else:
+                os.environ.pop("FAR2L_TEST_SMALL_COPY_FAILURE", None)
+            run(executable, scenario, args.background_copy)
 
 
 if __name__ == "__main__":

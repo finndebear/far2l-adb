@@ -118,6 +118,19 @@ def check_recursive_mode(executable, root, source, target):
     print("Ctrl+A applied permissions to the selected directory and its descendants")
 
 
+def wait_for_timestamp(terminal, item, access, modification, timeout=5):
+    deadline = time.monotonic() + timeout
+    while True:
+        result = item.stat()
+        if result.st_atime != access:
+            raise RuntimeError(f"unexpected access time: {result!r}")
+        if result.st_mtime == modification:
+            return
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"incorrect modification time: {result!r}")
+        terminal.read(0.05)
+
+
 def check_time(executable, root, source, target):
     item = source / "file"
     item.write_text("test")
@@ -130,9 +143,7 @@ def check_time(executable, root, source, target):
         click(terminal, column, row)
         terminal.send(b"\x1b[H123451000\r")
         terminal.wait_for(os.fsencode(source) + b"}")
-    result = item.stat()
-    if (result.st_atime, result.st_mtime) != (access, modification - 5):
-        raise RuntimeError(f"incorrect access or modification time: {result!r}")
+        wait_for_timestamp(terminal, item, access, modification - 5)
     print("Ctrl+A changed only the requested timestamp")
 
 
