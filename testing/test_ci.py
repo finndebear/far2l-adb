@@ -2,6 +2,9 @@
 from io import BytesIO
 from pathlib import Path
 import re
+import shlex
+import subprocess
+import sys
 import tempfile
 import unittest
 from urllib.error import HTTPError, URLError
@@ -20,6 +23,24 @@ class Workflows(unittest.TestCase):
             self.assertIn('bash testing/data-loss.sh _build', body)
         self.assertEqual(workflow.count('appstreamcli validate --strict --no-net '), 2)
         self.assertEqual(workflow.count('python3 -B testing/appstream_links.py '), 2)
+
+    def test_regression_selection(self):
+        # Exercise the actual CLI with both Travis compiler selections. --list
+        # must work on a fresh checkout without a build, Go or USB devices.
+        travis = (ROOT / '.travis.yml').read_text()
+        self.assertIn('dist: noble', travis)
+        jobs = re.findall(r'FAR_CC=([A-Za-z0-9+-]+) FAR_CXX=([A-Za-z0-9+-]+)', travis)
+        self.assertEqual(set(jobs), {('gcc-13', 'g++-13'), ('clang-18', 'clang++-18')})
+        command = next(line for line in travis.splitlines() if 'testing/run.py' in line)
+        flags = shlex.split(command.split('testing/run.py', 1)[1])
+        for cc, cxx in jobs:
+            args = [s.replace('$FAR_CC', cc).replace('$FAR_CXX', cxx) for s in flags]
+            selected = subprocess.check_output(
+                [sys.executable, '-B', 'testing/run.py', *args, '--list'], cwd=ROOT, text=True)
+            names = {line.split()[1] for line in selected.splitlines()}
+            self.assertTrue({'framework', 'workflows', 'hexitor.source', 'memo.save', 'adb.only_newer',
+                             'mtp.device_probe', 'preview.controls', 'core.upload_move'} <= names)
+            self.assertFalse(any(name.startswith(('go.', 'device.', 'smoke.')) for name in names))
 
     def test_invalid_xml(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -101,7 +101,8 @@ jobs:
         shell: bash
         # Execute the test.
         run: |
-          cd testing && ./far2l-smoke-run.sh ../_build/install/far2l
+          python3 -B testing/run.py --build-dir _build -k go.
+          python3 -B testing/run.py --build-dir _build --group smoke
 
       - name: Transfer and data loss regression tests
         if: matrix.compiler == 'clang'

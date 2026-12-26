@@ -1,117 +1,38 @@
-# Continuous Integration with https://travis-ci.org/
+# macOS support ended at Travis in March 2025. macOS jobs run in GitHub Actions.
 language: cpp
-
-matrix:
-  include:
-    - os: osx
-      osx_image: xcode12
-    - os: linux
-      dist: xenial
-      sudo: required
-      compiler: gcc
-      addons:
-        apt:
-          sources:
-            - ubuntu-toolchain-r-test
-          packages:
-            - g++-5
-            - cmake
-            - libwxgtk3.0-dev
-            - libxml2-dev
-            - libuchardet-dev 
-            - libssh-dev
-            - libsmbclient-dev
-            - libnfs-dev
-            - libneon27-dev
-            - libarchive-dev
-            - ninja-build
-      env: CXX=g++-5
-      install:
-        - if [ "$CXX" = "g++" ]; then export CXX="g++-5" CC="gcc-5"; fi
-    - os: linux
-      dist: xenial
-      sudo: required
-      compiler: gcc
-      addons:
-        apt:
-          sources:
-            - ubuntu-toolchain-r-test
-          packages:
-            - g++-6
-            - cmake
-            - libwxgtk3.0-dev
-            - libxml2-dev
-            - libuchardet-dev 
-            - libssh-dev
-            - libsmbclient-dev
-            - libnfs-dev
-            - libneon27-dev
-            - libarchive-dev
-            - ninja-build
-      env: CXX=g++-6
-      install:
-        - if [ "$CXX" = "g++" ]; then export CXX="g++-6" CC="gcc-6"; fi
-    - os: linux
-      dist: xenial
-      sudo: required
-      compiler: clang
-      addons:
-        apt:
-          sources:
-            - ubuntu-toolchain-r-test
-            - llvm-toolchain-precise-3.6
-          packages:
-            - clang-3.6
-            - cmake
-            - libwxgtk3.0-dev
-            - libxml2-dev
-            - libuchardet-dev 
-            - libssh-dev
-            - libsmbclient-dev
-            - libnfs-dev
-            - libneon27-dev
-            - libarchive-dev
-            - ninja-build
-      env: CXX=clang++-3.6
-      install:
-        - if [ "$CXX" = "clang++" ]; then export CXX="clang++-3.6" CC="clang-3.6"; fi
-    - os: linux
-      dist: xenial
-      sudo: required
-      compiler: clang
-      addons:
-        apt:
-          sources:
-            - ubuntu-toolchain-r-test
-            - llvm-toolchain-precise-3.7
-          packages:
-            - clang-3.7
-            - cmake
-            - libwxgtk3.0-dev
-            - libxml2-dev
-            - libuchardet-dev 
-            - libssh-dev
-            - libsmbclient-dev
-            - libnfs-dev
-            - libneon27-dev
-            - libarchive-dev
-            - zlib1g-dev
-            - ninja-build
-      env: CXX=clang++-3.7
-      install:
-        - if [ "$CXX" = "clang++" ]; then export CXX="clang++-3.7" CC="clang-3.7"; fi
-              
-before_install:
-  - if [[ "$TRAVIS_OS_NAME" == "osx" ]]; then brew unlink python@2 ; fi
-  - if [[ "$TRAVIS_OS_NAME" == "osx" ]]; then ( brew update || brew update || brew update ) ; fi
-  - if [[ "$TRAVIS_OS_NAME" == "osx" ]]; then brew pin tmate ; fi
-  - if [[ "$TRAVIS_OS_NAME" == "osx" ]]; then brew bundle -v ; fi
-  - if [[ "$TRAVIS_OS_NAME" == "linux" ]]; then sudo add-apt-repository -y ppa:saiarcot895/chromium-beta ; fi
-  - if [[ "$TRAVIS_OS_NAME" == "linux" ]]; then sudo sudo apt-get update ; fi
+os: linux
+dist: noble
+env:
+  jobs:
+    - FAR_CC=gcc-13 FAR_CXX=g++-13
+    - FAR_CC=clang-18 FAR_CXX=clang++-18
+addons:
+  apt:
+    update: true
+    packages:
+      - gcc-13
+      - g++-13
+      - clang-18
+      - libclang-rt-18-dev
+      - cmake
+      - ninja-build
+      - pkg-config
+      - libwxgtk3.2-dev
+      - libxml2-dev
+      - libuchardet-dev
+      - libssh-dev
+      - libsmbclient-dev
+      - libnfs-dev
+      - libneon27-dev
+      - libarchive-dev
+      - libx11-dev
+      - libxi-dev
+      - libssl-dev
+      - libusb-1.0-0-dev
+      - python3
+      - python3-dev
+      - python3-cffi
 
 script:
-  - mkdir build
-  - cd build
-  - cmake -G Ninja .. 
-  - ninja -v
-  - cd install && zip -r ../far2l-${TRAVIS_COMMIT}.zip * && cd -
+  - CXX=clang++-18 python3 -B testing/run.py --build --build-dir build --group regression --cmake-arg=-DCMAKE_C_COMPILER="$FAR_CC" --cmake-arg=-DCMAKE_CXX_COMPILER="$FAR_CXX"
+  - (cd build/install && cmake -E tar cf "../far2l-$TRAVIS_COMMIT.zip" --format=zip .)

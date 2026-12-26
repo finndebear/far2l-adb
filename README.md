@@ -1,4 +1,4 @@
-[![Cirrus Build Status](https://api.cirrus-ci.com/github/elfmz/far2l.svg)](https://cirrus-ci.com/github/elfmz/far2l) [![Coverity Scan](https://scan.coverity.com/projects/27038/badge.svg)](https://scan.coverity.com/projects/elfmz-far2l) [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/elfmz/far2l) [![Packages](https://repology.org/badge/tiny-repos/far2l.svg)](https://repology.org/project/far2l)
+[![Coverity Scan](https://scan.coverity.com/projects/27038/badge.svg)](https://scan.coverity.com/projects/elfmz-far2l) [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/elfmz/far2l) [![Packages](https://repology.org/badge/tiny-repos/far2l.svg)](https://repology.org/project/far2l)
 
 # far2l [![tag](https://img.shields.io/github/tag/elfmz/far2l.svg)](https://github.com/elfmz/far2l/tags)
 Linux fork of FAR Manager v2 (http://farmanager.com/)   
@@ -38,8 +38,7 @@ tmppanel,
 Transformer <sub>(generic external-command text transformations for the editor and file panels)</sub>,
 truncate.
 
-FreeBSD/MacOS (Cirrus CI): [![Cirrus](https://api.cirrus-ci.com/github/elfmz/far2l.svg)](https://cirrus-ci.com/github/elfmz/far2l)
-
+[Build and test instructions for Linux and macOS](testing/TESTING.md)
 
 #### License: GNU/GPLv2
 
@@ -467,7 +466,7 @@ emerge -avn net-libs/neon net-libs/libssh net-fs/libnfs net-fs/samba
 After installing, follow Clone and Build section above.
 
 #### Building on FreeBSD
-See [`.cirrus.yml`](.cirrus.yml) `install_script` for the dependency list. The **MTP plugin** uses FreeBSD's base-system `libusb-1.0` (no extra package needed); if pkg-config can't locate it the plugin is silently skipped, like other optional NetRocks backends.
+The [historical Cirrus recipe](.cirrus.yml) lists the dependencies used for FreeBSD 14.3. [Cirrus CI shut down in June 2026](https://cirruslabs.org/). The **MTP plugin** uses FreeBSD's base-system `libusb-1.0` (no extra package needed); if pkg-config can't locate it the plugin is silently skipped, like other optional NetRocks backends.
 
 #### Installing on [NixOS](https://nixos.org/) or Nix for Linux or macOS
 
