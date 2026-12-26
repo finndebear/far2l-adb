@@ -45,6 +45,9 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <map>
 #include <vector>
 #include <deque>
+#include <list>
+#include <optional>
+#include <memory>
 
 extern const HighlightDataColor ZeroColors;
 
@@ -115,6 +118,18 @@ struct StdVecWrap : protected std::vector<T>
 
 struct ListDataVec : StdVecWrap<FileListItem *>
 {
+private:
+	static constexpr size_t BlockSize = 256;
+	using Slot = std::optional<FileListItem>;
+	std::vector<std::unique_ptr<Slot[]>> Blocks;
+
+public:
+	void Swap(ListDataVec &other)
+	{
+		Blocks.swap(other.Blocks);
+		StdVecWrap<FileListItem *>::Swap(other);
+	}
+
 	ListDataVec(const ListDataVec &)            = delete;
 	ListDataVec &operator=(const ListDataVec &) = delete;
 
@@ -142,12 +157,40 @@ struct PluginPanelItemVec : StdVecWrap<PluginPanelItem>
 	void Clear();
 };
 
+class PluginCursorHistory
+{
+	static constexpr size_t Limit = 256;
+	std::list<std::pair<FARString, FARString>> Entries;
+
+public:
+	const FARString *Recall(const FARString &directory)
+	{
+		for (auto it = Entries.begin(); it != Entries.end(); ++it) {
+			if (it->first == directory) {
+				Entries.splice(Entries.begin(), Entries, it);
+				return &Entries.front().second;
+			}
+		}
+		return nullptr;
+	}
+
+	void Remember(const FARString &directory, const FARString &name)
+	{
+		if (Recall(directory))
+			Entries.front().second = name;
+		else {
+			Entries.emplace_front(directory, name);
+			if (Entries.size() > Limit) Entries.pop_back();
+		}
+	}
+};
+
 struct PluginsListItem
 {
 	HANDLE hPlugin;
 	FARString strHostFile;
 	FARString strPrevOriginalCurDir;
-	std::map<FARString, FARString> Dir2CursorFile;
+	PluginCursorHistory Dir2CursorFile;
 	int Modified;
 	int PrevViewMode;
 	int PrevSortMode;
@@ -431,6 +474,8 @@ public:
 	static void ReadPanelModes(ConfigReader &cfg_reader);
 	static int FileNameToPluginItem(const wchar_t *Name, PluginPanelItem *pi);
 	static void FileListToPluginItem(FileListItem *fi, PluginPanelItem *pi);
+	// Borrowed fields: valid while fi is alive; never pass to FreePluginPanelItem.
+	static void FileListToPluginItemView(FileListItem *fi, PluginPanelItem *pi);
 	static void FreePluginPanelItem(PluginPanelItem *pi);
 	size_t FileListToPluginItem2(FileListItem *fi, PluginPanelItem *pi);
 	static void PluginToFileListItem(PluginPanelItem *pi, FileListItem *fi);
