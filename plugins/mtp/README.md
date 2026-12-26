@@ -74,6 +74,12 @@ Connect via USB, unlock the device, switch USB mode to **File transfer (MTP)**. 
 6. **Cross-panel F5/F6** between two MTP panels on the same device uses `Copy_Object` / `Move_Object` directly — no host roundtrip.
 7. **Drives menu** (Alt+F1 / Alt+F2 → "Other panel" entry) — when one panel is already on MTP, picking the suggested `{/Storage/Path}` on the other panel adopts the same device automatically and navigates to that path; no need to re-pick the device.
 
+### Moving files from the computer to a device
+
+F6 rejects a local file with multiple hard links. If a folder contains one, F6 rejects that folder before uploading or deleting its contents. This also applies when the other link is outside the selection. Use F5 to copy the contents and keep the original links on the computer.
+
+With **Newer**, the source must have a later timestamp and both timestamps must be known. An unknown date skips the conflict, including when renaming a file in its current folder. Use **Overwrite** to replace it explicitly.
+
 ## Key bindings
 
 | Key | Action |
