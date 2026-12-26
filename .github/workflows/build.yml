@@ -38,6 +38,24 @@ env:
   BUILD_TYPE: Release
 
 jobs:
+  different-compiler:
+    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/master' && github.repository != 'elfmz/far2l') }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [ gcc7, clang7, gcc15 ]
+
+    name: ${{ matrix.compiler }}
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: 'Build in docker'
+        run: |
+          docker build -f _ci/Dockerfile.${{ matrix.compiler }} -t tempx:latest .
+
   ubuntu-medium-compiler:
     if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/master' && github.repository != 'elfmz/far2l') }}
     runs-on: ubuntu-22.04
@@ -96,6 +114,7 @@ jobs:
         # Execute the build.  You can specify a specific target with "--target <NAME>"
         run: |
           cmake --build _build --config $BUILD_TYPE -j$(nproc --all)
+          test -s _build/install/Plugins/mtp/plug/mtp.far-plug-wide
   
       - name: Test
         shell: bash
@@ -163,6 +182,7 @@ jobs:
         # Execute the build.  You can specify a specific target with "--target <NAME>"
         run: |
           cmake --build _build --config $BUILD_TYPE -j$(nproc --all)
+          test -s _build/install/Plugins/mtp/plug/mtp.far-plug-wide
 
       - name: Validate AppStream metainfo file
         run: appstreamcli validate --strict --no-net _build/far2l/DE/io.github.elfmz.far2l.metainfo.xml
@@ -220,6 +240,7 @@ jobs:
         # Execute the build.  You can specify a specific target with "--target <NAME>"
         run: |
           cmake --build _build --config $BUILD_TYPE -j$(nproc --all)
+          test -s _build/install/Plugins/mtp/plug/mtp.far-plug-wide
 
       - name: Validate AppStream metainfo file
         run: appstreamcli validate --strict --no-net _build/far2l/DE/io.github.elfmz.far2l.metainfo.xml
@@ -262,6 +283,7 @@ jobs:
         # Execute the build.  You can specify a specific target with "--target <NAME>"
         run: |
           cmake --build _build --config $BUILD_TYPE -j$(sysctl -n hw.logicalcpu)
+          test -s _build/install/far2l.app/Contents/MacOS/Plugins/mtp/plug/mtp.far-plug-wide
 
       - name: Transfer and data loss regression tests
         run: bash testing/data-loss.sh _build
@@ -301,3 +323,4 @@ jobs:
         # Execute the build.  You can specify a specific target with "--target <NAME>"
         run: |
           cmake --build _build --config $BUILD_TYPE -j$(sysctl -n hw.logicalcpu)
+          test -s _build/install/far2l.app/Contents/MacOS/Plugins/mtp/plug/mtp.far-plug-wide

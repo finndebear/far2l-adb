@@ -24,6 +24,20 @@ class Workflows(unittest.TestCase):
         self.assertEqual(workflow.count('appstreamcli validate --strict --no-net '), 2)
         self.assertEqual(workflow.count('python3 -B testing/appstream_links.py '), 2)
 
+    def test_mtp_build_coverage(self):
+        workflow = (ROOT / '.github/workflows/build.yml').read_text()
+        plugin = 'Plugins/mtp/plug/mtp.far-plug-wide'
+        self.assertEqual(workflow.count('test -s _build/install/' + plugin), 3)
+        self.assertEqual(workflow.count('test -s _build/install/far2l.app/Contents/MacOS/' + plugin), 2)
+        self.assertIn('libusb-1.0-0-dev', (ROOT / 'dependencies.txt').read_text().split())
+        for compiler in ('gcc7', 'clang7', 'gcc15'):
+            with self.subTest(compiler=compiler):
+                docker = (ROOT / '_ci' / ('Dockerfile.' + compiler)).read_text()
+                install = docker.split('apt-get install', 1)[1].split('mkdir build', 1)[0].split()
+                self.assertIn('libusb-1.0-0-dev', install)
+                self.assertIn('pkg-config', install)
+                self.assertIn('test -s build/install/' + plugin, docker.split('cmake --build', 1)[1])
+
     def test_regression_selection(self):
         # Exercise the actual CLI with both Travis compiler selections. --list
         # must work on a fresh checkout without a build, Go or USB devices.
