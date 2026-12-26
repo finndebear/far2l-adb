@@ -40,3 +40,13 @@ int main(int argc,char**argv){
     while(getline(input,line)){assert(line.substr(11)=="record");++count;}assert(count==400);
 }
 ''')
+
+check('Overwrite dialog label, size and date columns', r'''
+#include <cassert>
+#include <FormatFileInfo.h>
+int main(){
+    auto text=FormatFileInfo(L"Label",UINT64_MAX,0);
+    assert(text.size()==42 && text.find(L"18446744073709551615")==22);
+    assert(FormatFileInfo(L"Test",1,1000000000).size()==62);
+}
+''')

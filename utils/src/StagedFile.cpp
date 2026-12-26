@@ -29,13 +29,48 @@ bool IsLocalFileName(std::string_view name)
 		&& name.find('/') == name.npos && name.find('\0') == name.npos;
 }
 
+ApprovedDestination ApprovedDestination::Version(const struct stat &s, bool preserve_permissions)
+{
+	ApprovedDestination result(s);
+	result.watch_version = true;
+	result.size = s.st_size;
+	result.mode = s.st_mode;
+#ifdef __APPLE__
+	result.changed = s.st_ctimespec;
+	result.modified = s.st_mtimespec;
+#else
+	result.changed = s.st_ctim;
+	result.modified = s.st_mtim;
+#endif
+	if (preserve_permissions && S_ISREG(s.st_mode)) result.permissions = s.st_mode & 0777;
+	return result;
+}
+
 bool ApprovedDestination::Matches(const std::string &path) const
 {
 	struct stat current{};
 	if (lstat(path.c_str(), &current) != 0) return !exists && errno == ENOENT;
-	if (exists && current.st_dev == device && current.st_ino == inode) return true;
+	if (exists && current.st_dev == device && current.st_ino == inode) {
+		if (!watch_version) return true;
+		const auto stamp = Version(current).changed;
+		if (stamp.tv_sec == changed.tv_sec && stamp.tv_nsec == changed.tv_nsec) return true;
+		errno = ESTALE;
+		return false;
+	}
 	errno = EEXIST;
 	return false;
+}
+
+// Moving an entry can update ctime. Check the identity and the remaining
+// version fields on the entry we actually captured, before disposing of it.
+bool ApprovedDestination::MatchesAfterRename(const std::string &path) const
+{
+	struct stat st{};
+	if (lstat(path.c_str(), &st) != 0) return false;
+	const auto stamp = Version(st).modified;
+	return watch_version && st.st_dev == device && st.st_ino == inode
+		&& st.st_size == size && st.st_mode == mode
+		&& stamp.tv_sec == modified.tv_sec && stamp.tv_nsec == modified.tv_nsec;
 }
 
 StagedFile::StagedFile(const std::string &destination, ApprovedDestination approved)
@@ -70,6 +105,62 @@ static bool UnsupportedRenameFlags()
 	return errno == ENOSYS || errno == ENOTSUP || errno == EINVAL;
 }
 
+static bool InstallExclusive(const std::string &from, const std::string &to)
+{
+	if (RenameWithFlags(from.c_str(), to.c_str(), false) == 0) return true;
+	// A successful link leaves a second name inside the private staging directory.
+	return UnsupportedRenameFlags() && link(from.c_str(), to.c_str()) == 0;
+}
+
+bool StagedFile::RemoveApproved()
+{
+	if (!_approved.watch_version || _path.empty()) {
+		errno = EINVAL;
+		return false;
+	}
+	return CommitVersion(true);
+}
+
+bool StagedFile::CommitVersion(bool remove)
+{
+	const std::string backup = _directory + "/previous";
+	const std::string candidate = _directory + "/candidate";
+	struct stat staged{};
+	if (!remove && lstat(_path.c_str(), &staged) != 0) return false;
+	if (!_approved.Matches(_destination)) return false;
+
+	// Prefer a single atomic exchange for saves. For deletion (or when
+	// exchange is unavailable), claim the directory entry before checking it.
+	const bool swapped = !remove && RenameWithFlags(_path.c_str(), _destination.c_str(), true) == 0;
+	if (!swapped) {
+		if (!remove && !UnsupportedRenameFlags()) return false;
+		if (rename(_destination.c_str(), backup.c_str()) != 0) return false;
+	}
+	const auto &previous = swapped ? _path : backup;
+	int error = ESTALE;
+	if (_approved.MatchesAfterRename(previous)) {
+		if (swapped) return true;
+		if (remove) {
+			if (ApprovedDestination{}.Matches(_destination) && unlink(previous.c_str()) == 0) return true;
+		} else if (InstallExclusive(_path, _destination)) {
+			return true;
+		}
+		error = errno;
+	} else if (swapped) {
+		// Recover our staged file without replacing a third writer. If
+		// another version arrived, preserve it as well as the first one.
+		if (rename(_destination.c_str(), candidate.c_str()) == 0
+				&& !ApprovedDestination::Version(staged).MatchesAfterRename(candidate)) {
+			InstallExclusive(candidate, _destination);
+			_keep_backup = true;
+		}
+	}
+	if (!InstallExclusive(previous, _destination)) _keep_backup = true;
+	if (_keep_backup) fprintf(stderr, "far2l: conflict, recover files from '%s'\n", _directory.c_str());
+	errno = error;
+	return false;
+}
+
 bool StagedFile::Publish()
 {
 	if (_path.empty()) {
@@ -93,6 +184,7 @@ bool StagedFile::Publish()
 		return false;
 	}
 
+	if (_approved.watch_version) return CommitVersion(false);
 	if (!_approved.Matches(_destination)) return false;
 	if (rename(_path.c_str(), destination) == 0) return true;
 	if (errno != ENOTEMPTY && errno != EEXIST && errno != EISDIR && errno != ENOTDIR) return false;
@@ -144,6 +236,7 @@ bool WriteFileAtomically(const std::string &path, std::string_view content, Appr
 			break;
 		}
 	}
+	if (!error && approved.permissions != 0600 && fchmod(fd, approved.permissions) != 0) error = errno;
 	if (!error && fsync(fd) != 0) error = errno;
 	if (close(fd) != 0 && !error) error = errno;
 	if (!error) return stage.Publish();
