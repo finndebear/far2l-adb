@@ -567,7 +567,7 @@ func runTest(file string) {
 		panic("[FAILED] Error '" + err.Error() + "' running test" + file)
 	}
 	if code := rv.Export().(int64); code != 0 {
-		log.Println("[FAILED] Error", code, "from test", file)
+		panic(fmt.Sprintf("[FAILED] Error %d from test %s", code, file))
 	} else {
 		log.Println("[DONE]", file)
 	}

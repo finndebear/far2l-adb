@@ -16,7 +16,10 @@ for (var i = 0; i < shells.length; ++i) {
     ExpectString("OSC52"); TypeEscape();
     ExpectString("↑", -1, -2, 1, 1);
     for (var repeat = 0; repeat < 2; ++repeat) {
-        TypeText("printf 'INTERRUPT_%s\\n' 'STARTED_" + repeat + "'; while sleep 1; do :; done");
+        // Acknowledge from inside the foreground job. A marker printed by
+        // the parent before spawning sleep could lose Ctrl+C during fork.
+        TypeText("while /bin/sh -c 'printf \"INTERRUPT_%s\\n\" STARTED_" + repeat +
+                 "; exec sleep 30'; do :; done");
         TypeEnter(); ExpectString("INTERRUPT_STARTED_" + repeat);
         ToggleLCtrl(true); TypeText("C"); ToggleLCtrl(false);
         ExpectString("↑", -1, -2, 1, 1);
