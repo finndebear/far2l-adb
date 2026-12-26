@@ -220,12 +220,18 @@ bool CrossPlatformVideoDecoder::DecodeViaFFmpegCLI(const std::string& path, Imag
 	if (pipe(pipefd) != 0) return false;
 
 	posix_spawn_file_actions_t actions;
-	posix_spawn_file_actions_init(&actions);
-	posix_spawn_file_actions_addclose(&actions, pipefd[0]);
-	posix_spawn_file_actions_adddup2(&actions, pipefd[1], STDOUT_FILENO);
-	posix_spawn_file_actions_addclose(&actions, pipefd[1]);
-	posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
-	posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+	const int init = posix_spawn_file_actions_init(&actions);
+	if (init != 0
+			|| posix_spawn_file_actions_addclose(&actions, pipefd[0]) != 0
+			|| posix_spawn_file_actions_adddup2(&actions, pipefd[1], STDOUT_FILENO) != 0
+			|| posix_spawn_file_actions_addclose(&actions, pipefd[1]) != 0
+			|| posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0) != 0
+			|| posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0) != 0) {
+		if (!init) posix_spawn_file_actions_destroy(&actions);
+		close(pipefd[0]);
+		close(pipefd[1]);
+		return false;
+	}
 
 	// Scale before buffering the 30-frame thumbnail window.
 	const char* filter = "scale=360:360:flags=fast_bilinear:force_original_aspect_ratio=decrease:force_divisible_by=2,thumbnail=30,tile=3x3";

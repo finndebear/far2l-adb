@@ -65,13 +65,15 @@ static std::pair<std::string, bool> GetPanelItem(int cmd, int index)
 {
 	std::pair<std::string, bool> out;
 	out.second = false;
-	size_t sz = g_far.Control(PANEL_ACTIVE, cmd, index, 0);
-	if (sz) {
+	const auto required = g_far.Control(PANEL_ACTIVE, cmd, index, 0);
+	if (required > 0 && static_cast<size_t>(required) >= sizeof(PluginPanelItem)) {
+		const size_t sz = static_cast<size_t>(required);
 		static std::vector<char> s_buf;
 		if (s_buf.size() < sz + 16) {
 			s_buf.resize(std::max(s_buf.size() * 2, sz + 64));
 		}
-		sz = g_far.Control(PANEL_ACTIVE, cmd, index, (LONG_PTR)s_buf.data());
+		const auto received = g_far.Control(PANEL_ACTIVE, cmd, index, (LONG_PTR)s_buf.data());
+		if (received <= 0 || static_cast<size_t>(received) > s_buf.size()) return out;
 		const PluginPanelItem *ppi = (const PluginPanelItem *)s_buf.data();
 		if (ppi->FindData.lpwszFileName && *ppi->FindData.lpwszFileName) {
 			out.first = Wide2MB(ppi->FindData.lpwszFileName);
@@ -165,18 +167,21 @@ bool RunPreviewFileOperation(int key, std::vector<std::pair<std::string, bool>> 
 	if (panel_directory.empty() || panel_directory != expected_directory) return false;
 	const std::string directory = panel_directory + '/';
 	const std::string current_name = files[current_file].first;
-	std::vector<std::pair<std::string, bool>> panel_items;
+	std::vector<bool> panel_items;
+	if (pi.ItemsNumber > 0) panel_items.reserve(pi.ItemsNumber);
 	int panel_index = -1;
 	for (int i = 0; i < pi.ItemsNumber; ++i) {
-		panel_items.emplace_back(GetPanelItem(FCTL_GETPANELITEM, i));
-		if (panel_items.back().first == current_name) panel_index = i;
+		const auto item = GetPanelItem(FCTL_GETPANELITEM, i);
+		if (item.first.empty()) return false;
+		panel_items.push_back(selection.count(item.first) != 0);
+		if (item.first == current_name) panel_index = i;
 	}
 	if (panel_index < 0 && !PreviewFileEntryExists(directory + current_name)) return false;
 
 	g_far.Control(PANEL_ACTIVE, FCTL_BEGINSELECTION, 0, 0);
 	for (size_t i = 0; i < panel_items.size(); ++i) {
 		g_far.Control(PANEL_ACTIVE, FCTL_SETSELECTION, i,
-			selection.count(panel_items[i].first) ? TRUE : FALSE);
+			panel_items[i] ? TRUE : FALSE);
 	}
 	g_far.Control(PANEL_ACTIVE, FCTL_ENDSELECTION, 0, 0);
 	if (panel_index >= 0) {
@@ -240,7 +245,8 @@ static ssize_t GetPanelItemsForView(const std::string &name, std::vector<std::pa
 	const auto &cur_fn = name.empty() ? GetCurrentPanelItem() : name;
 	for (int i = 0; i < pi.ItemsNumber; ++i) {
 		auto fn_sel = GetPanelItem(FCTL_GETPANELITEM, i);
-		if (!fn_sel.first.empty() && fn_sel.first != "." && fn_sel.first != "..") {
+		if (fn_sel.first.empty()) return -1;
+		if (fn_sel.first != "." && fn_sel.first != "..") {
 			if (fn_sel.second) {
 				has_real_selection = true;
 			}
@@ -294,36 +300,25 @@ static EXITED_DUE OpenPluginAtCurrentPanel(const std::string &name)
 	PanelInfo pi{};
 	g_far.Control(PANEL_ACTIVE, FCTL_GETPANELINFO, 0, (LONG_PTR)&pi);
 	if (pi.ItemsNumber > 0) {
-		if (ed == EXITED_DUE_ENTER || ed == EXITED_DUE_ESCAPE) {
-			std::vector<bool> selection_to_apply;
-			selection_to_apply.reserve(pi.ItemsNumber);
-			for (int i = 0; i < pi.ItemsNumber; ++i) {
-				const auto &fn_sel = GetPanelItem(FCTL_GETPANELITEM, i);
-				selection_to_apply.emplace_back(selection.find(fn_sel.first) != selection.end());
+		const bool apply = ed == EXITED_DUE_ENTER || ed == EXITED_DUE_ESCAPE;
+		std::vector<bool> mask;
+		if (apply) mask.reserve(pi.ItemsNumber);
+		PanelRedrawInfo ri{pi.CurrentItem, pi.TopPanelItem};
+		for (int i = 0; i < pi.ItemsNumber && (apply || !final_filename.empty()); ++i) {
+			const auto item = GetPanelItem(FCTL_GETPANELITEM, i);
+			if (item.first.empty()) return ed;
+			if (apply) mask.push_back(selection.count(item.first) != 0);
+			if (item.first == final_filename) {
+				ri.CurrentItem = ri.TopPanelItem = i;
+				if (!apply) break;
 			}
+		}
+		if (apply) {
 			g_far.Control(PANEL_ACTIVE, FCTL_BEGINSELECTION, 0, 0);
-			for (size_t i = 0; i < selection_to_apply.size(); ++i) {
-				BOOL selected = selection_to_apply[i] ? TRUE : FALSE;
-				g_far.Control(PANEL_ACTIVE, FCTL_SETSELECTION, i, (LONG_PTR)selected);
-			}
+			for (size_t i = 0; i < mask.size(); ++i)
+				g_far.Control(PANEL_ACTIVE, FCTL_SETSELECTION, i, mask[i] ? TRUE : FALSE);
 			g_far.Control(PANEL_ACTIVE, FCTL_ENDSELECTION, 0, 0);
 		}
-
-		PanelRedrawInfo ri = {};
-		ri.CurrentItem = pi.CurrentItem;
-		ri.TopPanelItem = pi.TopPanelItem;
-
-		if (!final_filename.empty()) {
-			for (int i = 0; i < pi.ItemsNumber; ++i) {
-				const auto &fn_sel = GetPanelItem(FCTL_GETPANELITEM, i);
-				if (fn_sel.first == final_filename) {
-					ri.CurrentItem = i;
-					ri.TopPanelItem = i;
-					break;
-				}
-			}
-		}
-
 		g_far.Control(PANEL_ACTIVE, FCTL_REDRAWPANEL, 0, (LONG_PTR)&ri);
 	}
 	return ed;

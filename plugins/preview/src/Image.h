@@ -12,6 +12,7 @@ public:
 	using Pixels = std::unique_ptr<unsigned char[], void (*)(void*)>;
 
 private:
+	void ResizeBuffer(int width, int height, unsigned char bytes_per_pixel, bool preserve);
 	Pixels _data{nullptr, nullptr};
 	size_t _capacity{};
 	int _width{}, _height{};

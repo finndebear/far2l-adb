@@ -125,6 +125,11 @@ void Image::Assign(const void *data, size_t size)
 
 void Image::Resize(int width, int height, unsigned char bytes_per_pixel)
 {
+	ResizeBuffer(width, height, bytes_per_pixel, true);
+}
+
+void Image::ResizeBuffer(int width, int height, unsigned char bytes_per_pixel, bool preserve)
+{
 	if (bytes_per_pixel != 3 && bytes_per_pixel != 4)
 		throw std::invalid_argument("Invalid image pixel format");
 
@@ -146,11 +151,11 @@ void Image::Resize(int width, int height, unsigned char bytes_per_pixel)
 	const size_t old_size = Size();
 	if (bytes_size > _capacity) {
 		Pixels pixels(new unsigned char[bytes_size], [](void *p) { delete[] static_cast<unsigned char*>(p); });
-		if (old_size) memcpy(pixels.get(), Data(), old_size);
+		if (preserve && old_size) memcpy(pixels.get(), Data(), old_size);
 		_data = std::move(pixels);
 		_capacity = bytes_size;
 	}
-	if (bytes_size > old_size) memset(_data.get() + old_size, 0, bytes_size - old_size);
+	if (preserve && bytes_size > old_size) memset(_data.get() + old_size, 0, bytes_size - old_size);
 	_width = width;
 	_height = height;
 	_bytes_per_pixel = bytes_per_pixel;
@@ -158,7 +163,7 @@ void Image::Resize(int width, int height, unsigned char bytes_per_pixel)
 
 void Image::Rotate(Image &dst, bool clockwise) const
 {
-	dst.Resize(_height, _width, _bytes_per_pixel);
+	dst.ResizeBuffer(_height, _width, _bytes_per_pixel, false);
 	for (int y = 0; y < _height; ++y) {
 		for (int x = 0; x < _width; ++x) {
 			auto *dpix = dst.Ptr(clockwise ? _height - 1 - y : y, x);
@@ -357,7 +362,7 @@ void Image::RotateArbitrary(Image &dst, double angle_degrees, bool high_quality,
 			return;
 		}
 
-		dst.Resize(new_width, new_height, 3);
+		dst.ResizeBuffer(new_width, new_height, 3, false);
 		vImage_Buffer rgb_dst = { dst.Data(), (vImagePixelCount)new_height,
 			(vImagePixelCount)new_width, (size_t)new_width * 3 };
 		if (vImageConvert_ARGB8888toRGB888(&dst_buf, &rgb_dst, kvImageNoFlags) != kvImageNoError) {
@@ -370,7 +375,7 @@ void Image::RotateArbitrary(Image &dst, double angle_degrees, bool high_quality,
 	// Software rotation does not need scratch retained by a previous frame.
 	std::vector<uint8_t>().swap(_scratch_argb_src);
 	std::vector<uint8_t>().swap(_scratch_argb_dst);
-	dst.Resize(new_width, new_height, _bytes_per_pixel);
+	dst.ResizeBuffer(new_width, new_height, _bytes_per_pixel, false);
 	memset(dst.Data(), 0, dst.Size()); // Black background
 
 	const double cx = _width / 2.0;
