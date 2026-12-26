@@ -120,34 +120,33 @@ static bool tryAdbPath(const std::string& path, int budget_ms) {
         }
         ssize_t n = read(pipefd[0], buffer, sizeof(buffer) - 1);
         if (n > 0) {
-            buffer[n] = '\0';
-            output += buffer;
+            if (output.size() < 4096) output.append(buffer, static_cast<size_t>(n));
         } else if (n == 0 || errno != EINTR) {
             break;
         }
     }
     close(pipefd[0]);
 
-    if (timed_out) {
-        DBG("tryAdbPath: %s did not answer in time, killing pid %d\n", path.c_str(), (int)pid);
-        kill(pid, SIGTERM);
-        usleep(100000);
-        kill(pid, SIGKILL);
-    }
-
     int status = 0;
-    waitpid(pid, &status, 0);
-    if (timed_out) {
-        return false;
+    while (!timed_out && std::chrono::steady_clock::now() < probe_deadline) {
+        const auto rc = waitpid(pid, &status, WNOHANG);
+        if (rc < 0 && errno != EINTR) return false;
+        if (rc == 0) { poll(nullptr, 0, 2); continue; }
+        if (rc != pid) continue;
+        if (!WIFEXITED(status) || WEXITSTATUS(status)) return false;
+        constexpr std::string_view header = "Android Debug Bridge version ";
+        if (output.compare(0, header.size(), header) != 0) return false;
+        size_t pos = header.size();
+        for (int field = 0; field < 3; ++field) {
+            if (field && output[pos++] != '.') return false;
+            const size_t start = pos;
+            while (output[pos] >= '0' && output[pos] <= '9') ++pos;
+            if (pos == start) return false;
+        }
+        return pos == output.size() || output[pos] == '\r' || output[pos] == '\n';
     }
-
-    DBG("Output from %s version: [%s]\n", path.c_str(), output.c_str());
-    if (output.find("Android Debug Bridge") != std::string::npos ||
-        output.find("Version") != std::string::npos ||
-        output.find("version") != std::string::npos) {
-        DBG("Found working ADB at: %s\n", path.c_str());
-        return true;
-    }
+    kill(pid, SIGKILL);
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
     return false;
 }
 
@@ -297,6 +296,7 @@ std::string ADBShell::generateMarker() {
 // Internal helper to prepare argv for exec
 static std::vector<char*> PrepareArgv(const std::string& adbPath, const std::string& serial, const std::vector<std::string>& args, std::vector<std::string>& storage) {
     storage.clear();
+    storage.reserve(args.size() + (serial.empty() ? 1 : 3));
     storage.push_back(adbPath);
     if (!serial.empty()) {
         storage.push_back("-s");
@@ -305,6 +305,7 @@ static std::vector<char*> PrepareArgv(const std::string& adbPath, const std::str
     storage.insert(storage.end(), args.begin(), args.end());
 
     std::vector<char*> argv;
+    argv.reserve(storage.size() + 1);
     for (auto& s : storage) {
         argv.push_back(const_cast<char*>(s.c_str()));
     }
@@ -317,6 +318,10 @@ static std::vector<char*> PrepareEnv(std::vector<std::string>& storage) {
         "TERM=xterm-256color", "TERM_PROGRAM=far2l", "LANG=en_US.UTF-8",
         "LC_ALL=en_US.UTF-8", "COLUMNS=4096",
     };
+    size_t count = 0;
+    if (environ) while (environ[count]) ++count;
+    storage.clear();
+    storage.reserve(count + std::size(overrides));
     for (auto entry = environ; entry && *entry; ++entry) {
         std::string_view inherited(*entry);
         const auto key = inherited.substr(0, inherited.find('='));
@@ -424,9 +429,9 @@ bool ADBShell::start() {
 
 // Escape CR/LF/TAB/non-printables so debug logs show exactly what came across the pipe.
 #if defined(DEBUG) || defined(_DEBUG)
-static std::string EscapeForLog(const std::string& s, size_t limit = 200) {
+static std::string EscapeForLog(std::string_view s, size_t limit = 200) {
     std::string out;
-    out.reserve(s.size() + 16);
+    out.reserve(std::min(s.size(), limit) + 16);
     size_t n = std::min(s.size(), limit);
     for (size_t i = 0; i < n; ++i) {
         unsigned char c = (unsigned char)s[i];
@@ -450,7 +455,41 @@ static std::string EscapeForLog(const std::string& s, size_t limit = 200) {
 }
 #endif
 
-bool ADBShell::writeCommand(const std::string& command, const std::string& marker) {
+static int PollCommand(int fd, short events, std::chrono::steady_clock::time_point deadline) {
+    for (;;) {
+        const auto left = deadline - std::chrono::steady_clock::now();
+        if (left <= decltype(left)::zero()) return 0;
+        pollfd pfd{fd, events, 0};
+        const int rc = poll(&pfd, 1, static_cast<int>(std::chrono::ceil<std::chrono::milliseconds>(left).count()));
+        if (rc >= 0 || errno != EINTR) return rc;
+    }
+}
+
+static size_t FindCommandEnd(std::string_view raw, std::string_view prefix, size_t& from, int& code) {
+    for (;;) {
+        const auto pos = raw.find(prefix, from);
+        if (pos == raw.npos) {
+            from = raw.size() >= prefix.size() ? raw.size() - prefix.size() + 1 : 0;
+            return raw.npos;
+        }
+        const auto start = pos + prefix.size();
+        auto i = start;
+        int value = 0;
+        while (i < raw.size() && i - start < 3 && raw[i] >= '0' && raw[i] <= '9')
+            value = value * 10 + (raw[i++] - '0');
+        if (i == raw.size() || (raw[i] == '_' && i + 1 == raw.size())) {
+            from = pos;
+            return raw.npos;
+        }
+        if (i != start && value <= 255 && raw.substr(i, 2) == "__") {
+            code = value;
+            return pos;
+        }
+        from = pos + 1;
+    }
+}
+
+bool ADBShell::writeCommand(const std::string& command, const std::string& marker, std::chrono::steady_clock::time_point deadline) {
     if (!_is_running || _shell_stdin == -1) {
         setError("Shell not running");
         return false;
@@ -486,21 +525,30 @@ bool ADBShell::writeCommand(const std::string& command, const std::string& marke
     // Retry partial writes and EINTR — pipes aren't atomic for writes > PIPE_BUF (4KB Linux / 512 BSD).
     const char *p = wrapped.c_str();
     size_t remaining = wrapped.length();
+    const int flags = fcntl(_shell_stdin, F_GETFL);
+    if (flags < 0 || fcntl(_shell_stdin, F_SETFL, flags | O_NONBLOCK) < 0) {
+        setError("Cannot configure ADB shell pipe");
+        return false;
+    }
     while (remaining > 0) {
+        if (PollCommand(_shell_stdin, POLLOUT, deadline) <= 0) {
+            setError("Cannot write ADB command within deadline");
+            return false;
+        }
         ssize_t n = write(_shell_stdin, p, remaining);
         if (n > 0) {
             p += (size_t)n;
             remaining -= (size_t)n;
             continue;
         }
-        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
         setError("Failed to write command to shell (errno=" + std::to_string(errno) + ")");
         return false;
     }
     return true;
 }
 
-std::string ADBShell::readResponse(const std::string& marker) {
+std::string ADBShell::readResponse(const std::string& marker, std::chrono::steady_clock::time_point deadline) {
     if (!_is_running || !_shell_pipe) {
         setError("Shell not running");
         return "";
@@ -526,12 +574,8 @@ std::string ADBShell::readResponse(const std::string& marker) {
     [[maybe_unused]] size_t total_read = 0;
     [[maybe_unused]] int read_chunks = 0;
 
-    constexpr int kReadTimeoutMs = 30000;
     while (!end_found) {
-        struct pollfd pfd{};
-        pfd.fd = fd;
-        pfd.events = POLLIN | POLLHUP | POLLERR;
-        int poll_result = poll(&pfd, 1, kReadTimeoutMs);
+        const int poll_result = PollCommand(fd, POLLIN, deadline);
         if (poll_result == 0) {
             setError("Timeout waiting for ADB shell response");
             break;
@@ -544,39 +588,14 @@ std::string ADBShell::readResponse(const std::string& marker) {
 
         ssize_t bytes_read = read(fd, buffer, sizeof(buffer));
         if (bytes_read > 0) {
-            size_t old_size = raw.size();
             raw.append(buffer, (size_t)bytes_read);
             total_read += (size_t)bytes_read;
             read_chunks++;
 
-            // Match full <prefix><digits>__ so we don't truncate mid-digit when the marker line arrives in pieces.
-            size_t ep = raw.find(end_marker_prefix, end_search_from);
-            if (ep != std::string::npos) {
-                size_t digits_start = ep + end_marker_prefix.size();
-                size_t term = raw.find("__", digits_start);
-                if (term != std::string::npos && term > digits_start) {
-                    std::string digits = raw.substr(digits_start, term - digits_start);
-                    bool all_digits = !digits.empty() && std::all_of(digits.begin(), digits.end(),
-                        [](char c) { return c >= '0' && c <= '9'; });
-                    if (all_digits) {
-                        // Guard against out_of_range/invalid_argument if device output somehow produces an absurd digit run.
-                        try {
-                            _last_exit_code = std::stoi(digits);
-                        } catch (...) {
-                            _last_exit_code = -1;
-                        }
-                        end_pos = ep;
-                        end_found = true;
-                    }
-                }
-            }
-            // Advance floor but leave (prefix_len-1) byte overlap so a marker straddling a chunk boundary still matches.
-            if (!end_found) {
-                size_t prefix_len = end_marker_prefix.size();
-                end_search_from = (old_size + (size_t)bytes_read > prefix_len)
-                                  ? (old_size + (size_t)bytes_read) - (prefix_len - 1)
-                                  : 0;
-            }
+            int status = -1;
+            end_pos = FindCommandEnd(raw, end_marker_prefix, end_search_from, status);
+            end_found = end_pos != raw.npos;
+            if (end_found) _last_exit_code = status;
         } else if (bytes_read == 0) {
             setError("Unexpected EOF from ADB shell");
             // EOF = shell exited; mark dead so next shellCommand restarts instead of writing into a closed pipe.
@@ -629,9 +648,9 @@ std::string ADBShell::readResponse(const std::string& marker) {
 
 #if defined(DEBUG) || defined(_DEBUG)
     // Raw bytes between START/END (pre-filter) for diagnosing interleavings/escapes/prompts; head+tail to avoid flooding on `ls /`.
-    std::string between = (sp != std::string::npos && end_pos > content_start)
-                          ? raw.substr(content_start, end_pos - content_start)
-                          : std::string();
+    std::string_view between;
+    if (sp != std::string::npos && end_pos > content_start)
+        between = std::string_view(raw).substr(content_start, end_pos - content_start);
     size_t between_sz = between.size();
     if (between_sz <= 400) {
         DBG("raw-between-markers (%zu B): '%s'\n",
@@ -669,19 +688,16 @@ std::string ADBShell::shellCommand(const std::string& command) {
             return "";
         }
     }
-    std::string marker = generateMarker();
-    if (!writeCommand(command, marker)) {
-        // Session may have died (EPIPE / shell exit); restart once so next caller isn't stuck against a zombie _is_running flag.
-        _is_running = false;
+    _last_exit_code = -1;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    const auto marker = generateMarker();
+    if (!writeCommand(command, marker, deadline)) {
+        // A partial write may already have executed. Never replay it.
         stop();
-        if (!start()) {
-            return "";
-        }
-        if (!writeCommand(command, marker)) {
-            return "";
-        }
+        return "";
     }
-    std::string output = readResponse(marker);
+    auto output = readResponse(marker, deadline);
+    if (_last_exit_code < 0) stop();
     return output;
 }
 
@@ -696,11 +712,16 @@ void ADBShell::stop() {
     }
     if (_shell_pid > 0) {
         int status = 0;
-        pid_t waited = waitpid(_shell_pid, &status, WNOHANG);
+        auto waitChild = [&](int flags) {
+            pid_t r;
+            do { r = waitpid(_shell_pid, &status, flags); } while (r < 0 && errno == EINTR);
+            return r;
+        };
+        pid_t waited = waitChild(WNOHANG);
         if (waited == 0) {
             kill(_shell_pid, SIGTERM);
             for (int i = 0; i < 10; ++i) {
-                waited = waitpid(_shell_pid, &status, WNOHANG);
+                waited = waitChild(WNOHANG);
                 if (waited == _shell_pid) {
                     break;
                 }
@@ -708,7 +729,7 @@ void ADBShell::stop() {
             }
             if (waited == 0) {
                 kill(_shell_pid, SIGKILL);
-                waitpid(_shell_pid, &status, 0);
+                waitChild(0);
             }
         }
     }

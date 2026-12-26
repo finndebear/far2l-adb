@@ -1055,16 +1055,29 @@ bool ADBDevice::QueryDestinations(const std::vector<std::string>& paths, std::ve
     result.clear();
     result.reserve(paths.size());
     for (size_t first = 0; first < paths.size();) {
-        std::string cmd = "for p in";
+        // A single stat process for the common all-present case. Only numeric
+        // records are split by the shell. Quoted paths never undergo splitting.
+        // On error discard partial stdout and distinguish missing from inaccessible
+        // per path. Keep positional parameters and glob settings in a subshell.
+        static constexpr char body[] =
+            "; if [ \"$#\" -gt 1 ] && m=$(LC_ALL=C stat -c '%d:%i:%s:%Y:%Z' -- \"$@\" 2>/dev/null); then "
+            "set -f; printf 'F%s\\000' $m; else for p do "
+            "if m=$(LC_ALL=C stat -c '%d:%i:%s:%Y:%Z' -- \"$p\" 2>&1); then "
+            "printf 'F%s\\000' \"$m\"; else case \"$m\" in "
+            "*': No such file or directory') printf 'M\\000';; "
+            "*) printf 'E\\000';; esac; fi; done; fi)";
+        constexpr size_t limit = 8192;
+        std::string cmd = "(set --";
         size_t end = first;
-        while (end < paths.size() && end-first < 64 && cmd.size() < 8192)
-            cmd += " " + ADBUtils::ShellQuote(paths[end++]);
-        // One NUL-delimited answer per path. Permission and transport errors must
-        // never turn into implicit permission to create or truncate a target.
-        cmd += "; do if m=$(LC_ALL=C stat -c '%d:%i:%s:%Y:%Z' \"$p\" 2>&1); then "
-               "printf 'F%s\\000' \"$m\"; else case \"$m\" in "
-               "*': No such file or directory') printf 'M\\000';; "
-               "*) printf 'E\\000';; esac; fi; done";
+        while (end < paths.size() && end-first < 64) {
+            const auto arg = ADBUtils::ShellQuote(paths[end]);
+            if (cmd.size() + 1 + arg.size() + sizeof(body) - 1 > limit) break;
+            cmd += ' ';
+            cmd += arg;
+            ++end;
+        }
+        if (end == first) return false;
+        cmd += body;
         const auto data = RunShellCommand(cmd);
         if (LastShellExitCode() != 0) return false;
         size_t pos = 0;

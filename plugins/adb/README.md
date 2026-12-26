@@ -58,6 +58,12 @@ Enable USB debugging on the device, accept the RSA fingerprint, verify with `adb
    ```
    Output appears in far2l's user screen (Ctrl+O to revisit). A non-zero exit with no stdout is surfaced as `->[Exit code: N]`.
 
+### Moving files from the computer to a device
+
+F6 rejects a local file with multiple hard links. If a folder contains one, F6 rejects that folder before uploading or deleting its contents. This also applies when the other link is outside the selection. Use F5 to copy the contents and keep the original links on the computer.
+
+With **Newer**, both timestamps must be known and the source must be newer. When a timestamp is unavailable, the plugin skips the replacement or reports a metadata error. Use **Overwrite** to replace explicitly.
+
 ## Key bindings
 
 | Key | Action |
