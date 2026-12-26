@@ -82,9 +82,9 @@ $ #Limitations#
     created objects; the plugin patches this via a
     session-wide handle→name cache.
   - On macOS, the system #icdd# / #ptpcamerad# can claim
-    MTP devices on plug-in. The plugin issues an
-    automatic bypass — set #MTP_NO_ICDD_BYPASS=1# to
-    disable it (useful for diagnosis).
+    MTP devices on plug-in. The optional workaround
+    #MTP_ALLOW_ICDD_BYPASS=1# forcibly restarts camera
+    services and temporarily changes auto-launch settings.
 
  ~Contents~@Contents@
 
@@ -104,9 +104,8 @@ $ #Troubleshooting#
    types — file a libmtp report.
 
  #macOS: open fails with kIOUSBExclusiveAccess#
-   #icdd# / #ptpcamerad# is holding the device. The plugin's
-   automatic bypass should handle this; if it doesn't,
-   unset #MTP_NO_ICDD_BYPASS#.
+   #icdd# / #ptpcamerad# may be using the device.
+   Close active camera sessions and reconnect.
 
  ~Contents~@Contents@
 

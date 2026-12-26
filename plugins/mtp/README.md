@@ -56,9 +56,9 @@ Hotplug events use the kernel netlink uevent socket (libusb built with `--disabl
 
 ### macOS
 
-The system `icdd` (Image Capture daemon) and `ptpcamerad` claim MTP-class devices on plug-in with `kIOUSBExclusiveAccess`, blocking libmtp's open. The plugin works around this automatically: writes the per-device "Connecting this device opens: No application" preference, then SIGKILLs `icdd` / `mscamerad-xpc` / `ptpcamerad` so launchd's respawn picks up the new preference and skips the claim. No GUI step or `sudo` required.
+The system `icdd` (Image Capture daemon) and `ptpcamerad` claim MTP-class devices on plug-in with `kIOUSBExclusiveAccess`, blocking libmtp's open. Normal connections leave Image Capture preferences and processes alone.
 
-Set `MTP_NO_ICDD_BYPASS=1` to disable the bypass.
+Set MTP_ALLOW_ICDD_BYPASS=1 only if you consent to temporarily disabling automatic launch for the device and forcibly restarting icdd, mscamerad-xpc and ptpcamerad. This can interrupt other camera sessions. The plugin restores the preference on return from the connection attempt. MTP_NO_ICDD_BYPASS=1 overrides this opt-in.
 
 ### Device
 
@@ -73,6 +73,12 @@ Connect via USB, unlock the device, switch USB mode to **File transfer (MTP)**. 
 5. **Shift+F6** rename: same prompt; type `../` or `./sub/` to also move.
 6. **Cross-panel F5/F6** between two MTP panels on the same device uses `Copy_Object` / `Move_Object` directly — no host roundtrip.
 7. **Drives menu** (Alt+F1 / Alt+F2 → "Other panel" entry) — when one panel is already on MTP, picking the suggested `{/Storage/Path}` on the other panel adopts the same device automatically and navigates to that path; no need to re-pick the device.
+
+### Moving files from the computer to a device
+
+F6 rejects a local file with multiple hard links. If a folder contains one, F6 rejects that folder before uploading or deleting its contents. This also applies when the other link is outside the selection. Use F5 to copy the contents and keep the original links on the computer.
+
+With **Newer**, the source must have a later timestamp and both timestamps must be known. An unknown date skips the conflict, including when renaming a file in its current folder. Use **Overwrite** to replace it explicitly.
 
 ## Key bindings
 

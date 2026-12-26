@@ -60,7 +60,13 @@ int main(int, char** argv) {
     idx.Invalidate("aB"); assert(!idx.Find("ab") && !idx.Find("Ab"));
     assert(idx.Reserve("a.txt") && !idx.Reserve("A.TXT") && idx.Reserve("A(3).txt"));
     assert(idx.FindFreeName("a.txt")=="a(4).txt" && idx.FindFreeName("A.txt")=="A(5).txt");
+    assert(idx.Reserve("ФАЙЛ") && !idx.Reserve("файл"));
+    DestinationIndex repeated({},true);
+    for(int n=2; n<1000; ++n)
+        assert(repeated.FindFreeName("File.txt")=="File("+std::to_string(n)+").txt");
+    assert(repeated.FindFreeName("file.txt").empty());
     DestinationIndex exact({},false);
+    assert(exact.Reserve("ФАЙЛ") && exact.Reserve("файл"));
     assert(exact.Reserve("A.txt") && exact.Reserve("a.txt"));
     for (int n=2;n<1000;++n) assert(exact.Reserve("a("+std::to_string(n)+").txt"));
     assert(exact.FindFreeName("a.txt").empty() && exact.FindFreeName("A.txt")=="A(2).txt");
@@ -78,6 +84,12 @@ int main(int, char** argv) {
     assert(plugin.DownloadRecursive(1,JoinPath(argv[1],"copy"),cancel.Token(),&tracker,plan).ok);
     assert(b.reads==101 && b.downloads==1);
     assert(plan.Unchanged(b,b.root,cancel.Token()) && b.reads==202);
+    std::reverse(b.dirs[1].begin(),b.dirs[1].end());
+    assert(plan.Unchanged(b,b.root,cancel.Token()));
+    const auto saved=b.dirs[1][1];
+    b.dirs[1][1]=b.dirs[1][0];
+    assert(!plan.Unchanged(b,b.root,cancel.Token()));
+    b.dirs[1][1]=saved;
     b.dirs[2][0].mtime_epoch++;
     assert(!plan.Unchanged(b,b.root,cancel.Token()));
     b.dirs[2][0].mtime_epoch--;

@@ -1,5 +1,8 @@
 #include "LibMtpBackend.h"
 
+#include "DestinationIndex.h"
+#include <algorithm>
+#include <array>
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
@@ -43,6 +46,8 @@ std::string ToLowerASCII(std::string s) {
 // PTP datetime "YYYYMMDDTHHmmSS" → time_t. Duplicates static ptp_unpack_PTPTIME in ptp-pack.c (text-included by ptp.c, not linkable from here).
 time_t ParsePTPTime(const char* str) {
     if (!str || strlen(str) < 15) return 0;
+    for (int i = 0; i < 15; ++i)
+        if (i == 8 ? str[i] != 'T' : (str[i] < '0' || str[i] > '9')) return 0;
     struct tm tm = {};
     if (sscanf(str, "%4d%2d%2dT%2d%2d%2d",
                &tm.tm_year, &tm.tm_mon, &tm.tm_mday,
@@ -50,7 +55,13 @@ time_t ParsePTPTime(const char* str) {
     tm.tm_year -= 1900;
     tm.tm_mon  -= 1;
     tm.tm_isdst = -1;
-    return mktime(&tm);
+    const auto requested = tm;
+    const time_t stamp = mktime(&tm);
+    if (stamp <= 0 || stamp == static_cast<time_t>(-1) ||
+        tm.tm_year != requested.tm_year || tm.tm_mon != requested.tm_mon ||
+        tm.tm_mday != requested.tm_mday || tm.tm_hour != requested.tm_hour ||
+        tm.tm_min != requested.tm_min || tm.tm_sec != requested.tm_sec) return 0;
+    return stamp;
 }
 
 // Samsung quirk: in-session-created objects come back with empty PTP_OPC_ObjectFileName until reconnect; we cache names ourselves at create time.
@@ -87,61 +98,43 @@ std::optional<std::vector<ObjectEntry>> ListChildrenFast(
 
     const uint32_t handle = (parent == LIBMTP_FILES_AND_FOLDERS_ROOT) ? 0 : parent;
 
-    struct PropBuffer { MTPProperties* raw; int n; };
-    std::vector<PropBuffer> bufs;
-    auto release_bufs = [&]() { for (auto& b : bufs) free(b.raw); bufs.clear(); };
+    struct PropBuffer {
+        MTPProperties* raw = nullptr;
+        int n = 0;
+        ~PropBuffer() { if (raw) ptp_destroy_object_prop_list(raw, n); }
+    };
+    constexpr uint32_t wanted[] = {
+        PTP_OPC_ObjectFileName, PTP_OPC_ObjectFormat, PTP_OPC_ProtectionStatus,
+        PTP_OPC_ObjectSize, PTP_OPC_DateModified, PTP_OPC_StorageID, PTP_OPC_ParentObject
+    };
+    std::array<PropBuffer, std::size(wanted)> bufs{};
+    auto fetch = [&](PropBuffer& b, uint32_t property) {
+        const auto rc = ptp_mtp_getobjectproplist_generic(params, handle, kAllFormats,
+            property, kNoGroup, kImmediateChildren, &b.raw, &b.n);
+        return rc == PTP_RC_OK && b.n >= 0 && (!b.n || b.raw);
+    };
 
-    // Storage root: Samsung accepts wildcard properties at handle=0 and returns the whole storage in one round-trip (we filter to direct children below). Specific parent handles reject the same form with 0xA801 after a long device-side delay — don't probe.
-    if (handle == 0) {
-        PropBuffer b{nullptr, 0};
-        uint16_t rc = ptp_mtp_getobjectproplist_generic(
-            params, handle, kAllFormats, kAllProperties, kNoGroup, kImmediateChildren, &b.raw, &b.n);
-        if (rc == PTP_RC_OK && b.n > 0) {
-            bufs.push_back(b);
-        } else {
-            free(b.raw);
-            DBG("[ListChildrenFast] storage-root wildcard rc=0x%x, per-property fallback\n", rc);
-        }
+    // Some devices return an entire mixed-storage tree for the root wildcard.
+    PropBuffer wildcard;
+    const bool bulk = !handle && fetch(wildcard, kAllProperties) && wildcard.n > 0;
+    if (!bulk) {
+        for (size_t i = 0; i < bufs.size(); ++i)
+            if (!fetch(bufs[i], wanted[i])) return std::nullopt;
     }
-
-    // Per-property fallback: one depth=1 call per ObjectPropCode (constant calls vs slow path's 1+N). Skipped: StorageID/ParentObject (knowns from caller), DateCreated (plugin falls back to mtime).
-    if (bufs.empty()) {
-        static const uint32_t kWantedProps[] = {
-            PTP_OPC_ObjectFileName,
-            PTP_OPC_ObjectFormat,
-            PTP_OPC_ProtectionStatus,
-            PTP_OPC_ObjectSize,
-            PTP_OPC_DateModified,
-        };
-        bufs.reserve(sizeof(kWantedProps) / sizeof(kWantedProps[0]));
-        for (uint32_t opc : kWantedProps) {
-            PropBuffer b{nullptr, 0};
-            uint16_t prc = ptp_mtp_getobjectproplist_generic(
-                params, handle, kAllFormats, opc, kNoGroup, kImmediateChildren, &b.raw, &b.n);
-            if (prc != PTP_RC_OK) {
-                DBG("[ListChildrenFast] opc=0x%x rc=0x%x → fallback\n", opc, prc);
-                free(b.raw);
-                release_bufs();
-                return std::nullopt;
-            }
-            bufs.push_back(b);
-        }
-    }
-
-    // Switch handles the union of all OPCs (wildcard storage-root response carries every property); per-property path triggers only the 5 cases in kWantedProps.
     std::unordered_map<uint32_t, ObjectEntry> by_handle;
-    if (!bufs.empty()) by_handle.reserve(static_cast<size_t>(bufs.front().n));
-    for (const auto& buf : bufs) {
+    if (!bulk) by_handle.reserve(bufs.front().n);
+    for (size_t k = 0; k < (bulk ? 1 : bufs.size()); ++k) {
+        const auto& buf = bulk ? wildcard : bufs[k];
         for (int i = 0; i < buf.n; ++i) {
             const MTPProperties& p = buf.raw[i];
             const uint32_t h = p.ObjectHandle;
-            if (h == parent) continue;  // depth=1 includes the parent itself
+            if (h == parent || h == handle) continue;  // depth=1 includes the parent itself
             auto [it, inserted] = by_handle.try_emplace(h);
             ObjectEntry& e = it->second;
             if (inserted) {
                 e.handle = h;
-                e.storage_id = storage_id;
-                e.parent = parent;
+                e.storage_id = 0;
+                e.parent = 0;
             }
             switch (p.property) {
                 case PTP_OPC_StorageID:        e.storage_id  = p.propval.u32; break;
@@ -168,13 +161,17 @@ std::optional<std::vector<ObjectEntry>> ListChildrenFast(
             }
         }
     }
-    release_bufs();
-
+    size_t count = 0;
+    for (const auto& pair : by_handle) {
+        const auto& e = pair.second;
+        if (!e.storage_id || !e.parent) return std::nullopt;
+        if (e.parent == parent && e.storage_id == storage_id) ++count;
+    }
     std::vector<ObjectEntry> out;
-    out.reserve(by_handle.size());
+    out.reserve(count);
     for (auto& kv : by_handle) {
         ObjectEntry& e = kv.second;
-        if (e.parent != parent) continue;  // storage-root wildcard returns deeper descendants too
+        if (e.parent != parent || e.storage_id != storage_id) continue;
         PatchKnownName(e, known_names);
         out.push_back(std::move(e));
     }
@@ -241,7 +238,7 @@ ObjectEntry FromMtpFile(const LIBMTP_file_t* f) {
     e.name = f->filename ? f->filename : "";
     e.is_dir = IsFolder(f->filetype);
     e.size = f->filesize;
-    e.mtime_epoch = static_cast<uint64_t>(f->modificationdate);
+    e.mtime_epoch = f->modificationdate > 0 ? static_cast<uint64_t>(f->modificationdate) : 0;
     // f->filetype is libmtp's enum, not the PTP ObjectFormatCode ListChildrenFast/FormatCodeName speak — leave format=0 ("unknown") instead of feeding mismatched values.
     e.format = 0;
     return e;
@@ -310,26 +307,36 @@ std::string MakeImageCapturePrefKey(uint16_t vid, uint16_t pid, const std::strin
     return std::string(buf);
 }
 
-// Equivalent to Image Capture.app's "Connecting this device opens: No application" — icdd reads at match-time, skips claim.
-void WriteImageCaptureNoLaunchPref(const std::string& deviceKey) {
+// Limit the opt-in Image Capture preference to this connection attempt.
+struct ImageCapturePreference {
     CFStringRef domain = CFSTR("com.apple.ImageCaptureCore");
-    CFStringRef key = CFStringCreateWithCString(nullptr, deviceKey.c_str(), kCFStringEncodingUTF8);
-    if (!key) return;
+    CFStringRef key = nullptr;
+    CFPropertyListRef previous = nullptr;
 
-    CFMutableDictionaryRef dev = CFDictionaryCreateMutable(nullptr, 0,
-        &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-    CFDictionarySetValue(dev, CFSTR("autolaunchPath"), CFSTR(""));
+    bool Apply(const std::string& deviceKey) {
+        key = CFStringCreateWithCString(nullptr, deviceKey.c_str(), kCFStringEncodingUTF8);
+        if (!key) return false;
+        previous = CFPreferencesCopyValue(key, domain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+        if (previous && CFGetTypeID(previous) != CFDictionaryGetTypeID()) return false;
+        auto dev = previous
+            ? CFDictionaryCreateMutableCopy(nullptr, 0, static_cast<CFDictionaryRef>(previous))
+            : CFDictionaryCreateMutable(nullptr, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+        if (!dev) return false;
+        CFDictionarySetValue(dev, CFSTR("autolaunchPath"), CFSTR(""));
+        CFPreferencesSetValue(key, dev, domain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+        CFRelease(dev);
+        return CFPreferencesSynchronize(domain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+    }
 
-    CFPreferencesSetValue(key, dev, domain,
-                          kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
-    CFPreferencesSynchronize(domain,
-                             kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+    ~ImageCapturePreference() {
+        if (!key) return;
+        CFPreferencesSetValue(key, previous, domain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+        CFPreferencesSynchronize(domain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+        if (previous) CFRelease(previous);
+        CFRelease(key);
+    }
+};
 
-    CFRelease(dev);
-    CFRelease(key);
-}
-
-// Per-user MTP-claimer pids (icdd, mscamerad-xpc, ptpcamerad) via sysctl; adb fork-server untouched (USB-debugging conflict).
 struct ClaimerPids {
     pid_t icdd = 0;
     pid_t mscamerad = 0;
@@ -367,21 +374,19 @@ ClaimerPids FindMtpClaimers() {
     return out;
 }
 
-// Write "No app" pref → SIGKILL icdd/* → 50ms settle (respawned icdd reads pref, skips claim); MTP_NO_ICDD_BYPASS=1 disables.
-void DislodgeIcdd(libusb_context* ctx, int bus, int address,
-                  uint16_t vid, uint16_t pid) {
-    if (const char* off = std::getenv("MTP_NO_ICDD_BYPASS")) {
-        if (off[0] && off[0] != '0') {
-            DBG("Dislodge: skipped (MTP_NO_ICDD_BYPASS=%s)\n", off);
-            return;
-        }
-    }
+bool AllowIcddBypass() {
+    const char* allow = std::getenv("MTP_ALLOW_ICDD_BYPASS");
+    const char* off = std::getenv("MTP_NO_ICDD_BYPASS");
+    return allow && !std::strcmp(allow, "1") && (!off || !*off || *off == '0');
+}
 
+void DislodgeIcdd(ImageCapturePreference& pref, libusb_context* ctx, int bus, int address,
+                  uint16_t vid, uint16_t pid) {
     std::string serial = ReadDeviceSerialViaLibusb(ctx, bus, address);
     std::string key = MakeImageCapturePrefKey(vid, pid, serial);
     DBG("Dislodge: pref key=%s serial_len=%zu\n", key.c_str(), serial.size());
 
-    WriteImageCaptureNoLaunchPref(key);
+    if (!pref.Apply(key)) return;
 
     ClaimerPids pids = FindMtpClaimers();
     DBG("Dislodge: icdd=%d mscamerad=%d ptpcamerad=%d\n",
@@ -658,7 +663,8 @@ Status LibMtpBackend::Connect() {
 
     // Single open attempt — libmtp leaks claim state on later-step failure; MTP_LIBMTP_DEBUG=usb+ptp surfaces real cause.
 #if defined(__APPLE__)
-    DislodgeIcdd(SharedLibusbContext(),
+    ImageCapturePreference pref;
+    if (AllowIcddBypass()) DislodgeIcdd(pref, SharedLibusbContext(),
                  _candidate.id.bus, _candidate.id.address,
                  _candidate.vendor_id, _candidate.product_id);
 #else
@@ -1199,7 +1205,7 @@ bool LibMtpBackend::NamesEqual(StorageId storageId,
                                 const std::string& a, const std::string& b) {
     if (a.size() != b.size()) return false;
     if (!StorageIsCaseInsensitive(storageId)) return a == b;
-    return ToLowerASCII(a) == ToLowerASCII(b);
+    return FoldMtpName(a) == FoldMtpName(b);
 }
 
 uint16_t LibMtpBackend::PickUploadFiletype(const std::string& remote_name) {

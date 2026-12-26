@@ -194,6 +194,7 @@ private:
         uint64_t total_bytes = 0;
         uint64_t total_files = 0;
         uint32_t approved_handle = 0; // Zero requires the destination name to be free.
+        PluginPanelItem* source_item = nullptr; // GetFiles selection, valid until the synchronous batch returns.
     };
     proto::Status RunHostFallbackBatch(const std::vector<HostFallbackItem>& items,
                                        bool move,
@@ -207,6 +208,7 @@ private:
         std::string target_name;  // empty = use stat.name; populated when user picked Rename to disambiguate collision.
         bool skip = false;
         std::optional<proto::ObjectEntry> overwrite;
+        PluginPanelItem* source_item = nullptr; // GetFiles selection, valid until the synchronous batch returns.
     };
     // Cross-call mutable state captured by device-batch lambda — pointers only, no &local refs, so a future async RunBatch can't UAF.
     struct DeviceCopyCtx {

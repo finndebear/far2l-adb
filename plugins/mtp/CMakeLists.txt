@@ -54,6 +54,11 @@ set_target_properties(mtp PROPERTIES
     SUFFIX ".far-plug-wide"
 )
 
+if(TESTING)
+    add_executable(mtp_device_test EXCLUDE_FROM_ALL tests/device.cpp)
+    target_link_libraries(mtp_device_test PRIVATE libmtp_static libusb_static)
+endif()
+
 set(CURRENT_TARGET "mtp")
 file(GLOB_RECURSE RESOURCE_FILES
     RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}/configs

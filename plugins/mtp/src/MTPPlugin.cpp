@@ -1,3 +1,4 @@
+#include <climits>
 #include "MTPPlugin.h"
 #include "DestinationIndex.h"
 #include "MTPDialogs.h"
@@ -290,7 +291,7 @@ int MTPPlugin::GetFindData(PluginPanelItem** panel_items, int* items_number, int
 }
 
 void MTPPlugin::FreeFindData(PluginPanelItem* panel_items, int items_number) {
-    if (!panel_items || items_number <= 0) {
+    if (!panel_items) {
         return;
     }
 
@@ -1031,7 +1032,7 @@ int MTPPlugin::GetFiles(PluginPanelItem* panel_item, int items_number, int move,
                 WINPORT(SetLastError)(errno);
                 return FALSE;
             }
-            uint64_t dst_show = S_ISDIR(fs.st_mode)
+            uint64_t dst_show = S_ISDIR(fs.st_mode) && !(overwrite_all || skip_all || newer_all || rename_all)
                 ? LocalRecursiveSize(localPath)
                 : static_cast<uint64_t>(fs.st_size);
             auto view_new = pi.sv.is_dir ? OverwriteDialog::ViewFn{}
@@ -1502,6 +1503,29 @@ bool MTPPlugin::EnsureConnected(const std::string& device_key) {
     return true;
 }
 
+namespace {
+struct PanelRows {
+    MTPPlugin& owner;
+    PluginPanelItem* data;
+    int count = 0;
+
+    PanelRows(MTPPlugin& owner, size_t capacity) : owner(owner),
+        data(capacity > INT_MAX ? nullptr :
+            static_cast<PluginPanelItem*>(calloc(capacity, sizeof(PluginPanelItem)))) {}
+    ~PanelRows() { if (data) owner.FreeFindData(data, count); }
+
+    PluginPanelItem& Append(PluginPanelItem item) { return data[count++] = item; }
+    int Release(PluginPanelItem** items, int* size) {
+        for (int i = 0; i < count; ++i)
+            if (!data[i].FindData.lpwszFileName) return FALSE;
+        *items = data;
+        *size = count;
+        data = nullptr;
+        return TRUE;
+    }
+};
+}
+
 int MTPPlugin::ListDevices(PluginPanelItem** panel_items, int* items_number) {
     auto devices = proto::LibMtpBackend::Enumerate();
     if (!devices.ok) {
@@ -1513,12 +1537,12 @@ int MTPPlugin::ListDevices(PluginPanelItem** panel_items, int* items_number) {
 
     _device_binds.clear();
 
-    std::vector<PluginPanelItem> out;
-    out.reserve(devices.value.size() + 1);
+    PanelRows out(*this, std::max<size_t>(1, devices.value.size()) + 1);
+    if (!out.data) return FALSE;
     _name_token_index.clear();
 
     // ".." up-link → SetDirectory("..") → FCTL_CLOSEPLUGIN.
-    out.push_back(MakePanelItem("..", true, 0, 0, 0, 0, 0));
+    out.Append(MakePanelItem("..", true, 0, 0, 0, 0, 0));
 
     for (const auto& c : devices.value) {
         const std::string key = c.id.Key();
@@ -1543,19 +1567,18 @@ int MTPPlugin::ListDevices(PluginPanelItem** panel_items, int* items_number) {
             c.vendor_id,
             c.product_id,
             c.serial.c_str());
-        PluginPanelItem dev_item = MakePanelItem(name, true, 0, 0, 0, 0, packedDev, desc);
+        auto& dev_item = out.Append(MakePanelItem(name, true, 0, 0, 0, 0, packedDev, desc));
         // The Devices mode declares C0/C1/C2 (manufacturer, serial, VID:PID) but nothing was
         // filling CustomColumnData, so all three always rendered blank. The data is right here.
         // malloc/free like everything else this file hands to far2l, rather than new[]/delete[].
-        wchar_t** cols = static_cast<wchar_t**>(malloc(3 * sizeof(wchar_t*)));
+        wchar_t** cols = static_cast<wchar_t**>(calloc(3, sizeof(wchar_t*)));
         if (cols) {
+            dev_item.CustomColumnData = cols;
+            dev_item.CustomColumnNumber = 3;
             cols[0] = DupWide(c.manufacturer);
             cols[1] = DupWide(c.serial);
             cols[2] = DupWide(StrPrintf("%04x:%04x", c.vendor_id, c.product_id));
-            dev_item.CustomColumnData = cols;
-            dev_item.CustomColumnNumber = 3;
         }
-        out.push_back(dev_item);
         auto em = _name_token_index.emplace(name, token);
         if (!em.second) {
             em.first->second.clear();
@@ -1565,21 +1588,12 @@ int MTPPlugin::ListDevices(PluginPanelItem** panel_items, int* items_number) {
     // No-devices placeholder row (mirrors ADB); out always has "..", so test devices.value.
     if (devices.value.empty()) {
         _panel_title = Lng(MNoDevicesPanelTitle);
-        out.push_back(MakePanelItem("<Not found>", false, 0, 0, 0, 0, 0, "<Connect device>"));
+        out.Append(MakePanelItem("<Not found>", false, 0, 0, 0, 0, 0, "<Connect device>"));
     } else {
         _panel_title = Lng(MDevicesTitle);
     }
 
-    *items_number = static_cast<int>(out.size());
-    *panel_items = static_cast<PluginPanelItem*>(calloc(out.size(), sizeof(PluginPanelItem)));
-    if (!*panel_items) {
-        return FALSE;
-    }
-
-    for (size_t i = 0; i < out.size(); ++i) {
-        (*panel_items)[i] = out[i];
-    }
-    return TRUE;
+    return out.Release(panel_items, items_number);
 }
 
 int MTPPlugin::ListStorages(PluginPanelItem** panel_items, int* items_number) {
@@ -1596,11 +1610,11 @@ int MTPPlugin::ListStorages(PluginPanelItem** panel_items, int* items_number) {
     }
     DBG("ListStorages count=%zu\n", storages.value.size());
 
-    std::vector<PluginPanelItem> out;
-    out.reserve(storages.value.size() + 1);
     const uint32_t packedDev = PackDeviceFromKey(_current_device_key);
+    PanelRows out(*this, storages.value.size() + 1);
+    if (!out.data) return FALSE;
     _name_token_index.clear();
-    out.push_back(MakePanelItem("..", true, 0, 0, 0, 0, packedDev));
+    out.Append(MakePanelItem("..", true, 0, 0, 0, 0, packedDev));
     // Compact "Internal"/"External" labels (verbose StorageDescription → description column); duplicates get "...2", "...3".
     int internal_seq = 0, external_seq = 0, unknown_seq = 0;
     for (const auto& s : storages.value) {
@@ -1627,23 +1641,14 @@ int MTPPlugin::ListStorages(PluginPanelItem** panel_items, int* items_number) {
             static_cast<unsigned long long>(s.max_capacity),
             token.c_str());
         // Description column carries StorageDescription; primary label is name.
-        out.push_back(MakePanelItem(name, true, s.max_capacity, 0, 0, s.id, packedDev, s.description));
+        out.Append(MakePanelItem(name, true, s.max_capacity, 0, 0, s.id, packedDev, s.description));
         auto em = _name_token_index.emplace(name, token);
         if (!em.second) {
             em.first->second.clear();
         }
     }
 
-    *items_number = static_cast<int>(out.size());
-    *panel_items = static_cast<PluginPanelItem*>(calloc(out.size(), sizeof(PluginPanelItem)));
-    if (!*panel_items) {
-        return FALSE;
-    }
-
-    for (size_t i = 0; i < out.size(); ++i) {
-        (*panel_items)[i] = out[i];
-    }
-    return TRUE;
+    return out.Release(panel_items, items_number);
 }
 
 int MTPPlugin::ListObjects(PluginPanelItem** panel_items, int* items_number) {
@@ -1665,11 +1670,11 @@ int MTPPlugin::ListObjects(PluginPanelItem** panel_items, int* items_number) {
     }
     DBG("ListChildren storage=%u parent=%u count=%zu\n", _current_storage_id, _current_parent, children.value.size());
 
-    std::vector<PluginPanelItem> out;
-    out.reserve(children.value.size() + 1);
     const uint32_t packedDev = PackDeviceFromKey(_current_device_key);
+    PanelRows out(*this, children.value.size() + 1);
+    if (!out.data) return FALSE;
     _name_token_index.clear();
-    out.push_back(MakePanelItem("..", true, 0, 0, 0, 0, packedDev));
+    out.Append(MakePanelItem("..", true, 0, 0, 0, 0, packedDev));
     for (const auto& e : children.value) {
         std::string token = MakeObjectToken(e.handle);
         DBG("ListObjects item handle=%u parent=%u storage=%u dir=%d size=%llu name=%s token=%s\n",
@@ -1680,23 +1685,14 @@ int MTPPlugin::ListObjects(PluginPanelItem** panel_items, int* items_number) {
             static_cast<unsigned long long>(e.size),
             e.name.c_str(),
             token.c_str());
-        out.push_back(MakeObjectPanelItem(e, packedDev));
+        out.Append(MakeObjectPanelItem(e, packedDev));
         auto em = _name_token_index.emplace(e.name, token);
         if (!em.second) {
             em.first->second.clear();
         }
     }
 
-    *items_number = static_cast<int>(out.size());
-    *panel_items = static_cast<PluginPanelItem*>(calloc(out.size(), sizeof(PluginPanelItem)));
-    if (!*panel_items) {
-        return FALSE;
-    }
-
-    for (size_t i = 0; i < out.size(); ++i) {
-        (*panel_items)[i] = out[i];
-    }
-    return TRUE;
+    return out.Release(panel_items, items_number);
 }
 
 bool MTPPlugin::ParseStorageToken(const std::string& token, uint32_t& storage_id) const {
@@ -1875,30 +1871,31 @@ void MTPPlugin::RefreshPanel() const {
     g_Info.Control(PANEL_ACTIVE, FCTL_REDRAWPANEL, 0, 0);
 }
 
+static std::vector<std::string> SplitStoragePath(const std::string& input,
+        const std::string& storage, uint32_t& parent, bool& rooted) {
+    std::vector<std::string> parts;
+    rooted = false;
+    for (size_t i = 0; (i = input.find_first_not_of("/\\", i)) != input.npos; ) {
+        const auto end = input.find_first_of("/\\", i);
+        auto part = input.substr(i, end - i);
+        if (!rooted && parts.empty() && part == storage) {
+            rooted = true;
+            parent = kRootParent;
+        } else parts.push_back(std::move(part));
+        if (end == input.npos) break;
+        i = end;
+    }
+    return parts;
+}
+
 MTPPlugin::DirResolution MTPPlugin::ResolveDestinationFolder(const std::string& input) {
     DirResolution out;
     out.storage_id = _current_storage_id;
     out.parent = _current_parent;
     if (input.empty()) { out.ok = true; return out; }
 
-    std::vector<std::string> parts;
-    std::string cur;
-    for (char c : input) {
-        if (c == '/' || c == '\\') {
-            if (!cur.empty()) parts.push_back(std::move(cur));
-            cur.clear();
-        } else {
-            cur.push_back(c);
-        }
-    }
-    if (!cur.empty()) parts.push_back(std::move(cur));
-
-    // Storage-rooted: leading "Internal/..." walks from storage root.
-    if (!parts.empty() && !_current_storage_name.empty()
-            && parts.front() == _current_storage_name) {
-        out.parent = kRootParent;
-        parts.erase(parts.begin());
-    }
+    bool rooted;
+    auto parts = SplitStoragePath(input, _current_storage_name, out.parent, rooted);
 
     for (const auto& p : parts) {
         if (p == "..") {
@@ -2047,14 +2044,24 @@ int MTPPlugin::InDeviceCopyMoveTo(PluginPanelItem* panel_item, int items_number,
     bool overwrite_all = false, skip_all = false, newer_all = false, rename_all = false;
     for (int i = 0; i < items_number; ++i) {
         std::string token;
-        if (!ResolvePanelToken(panel_item[i], token)) continue;
         uint32_t h = 0;
-        if (!ParseObjectToken(token, h)) continue;
+        if (!ResolvePanelToken(panel_item[i], token) || !ParseObjectToken(token, h)) {
+            WINPORT(SetLastError)(EINVAL);
+            return FALSE;
+        }
         auto stat = _backend->Stat(h);
-        if (!stat.ok || stat.value.name == "." || stat.value.name == "..") continue;
+        if (!stat.ok) {
+            SetErrorFromStatus(proto::Status::Failure(stat.code, stat.message));
+            return FALSE;
+        }
+        if (stat.value.name == "." || stat.value.name == "..") {
+            WINPORT(SetLastError)(EINVAL);
+            return FALSE;
+        }
 
         DeviceCopyItem it;
         it.handle = h;
+        it.source_item = &panel_item[i];
         it.stat = stat.value;
         it.rstats = stat.value.is_dir
             ? ComputeRecursiveStats(stat.value.storage_id, stat.value.handle)
@@ -2109,7 +2116,11 @@ int MTPPlugin::InDeviceCopyMoveTo(PluginPanelItem* panel_item, int items_number,
         auto br = RunBatch(/*is_move=*/move, /*is_upload=*/false,
                            src_w, dst_w, std::move(units));
         first_pass_ok = static_cast<size_t>(br.success_count);
-        if (br.aborted && first_pass_ok == 0 && fallback.empty()) return -1;
+        if (br.aborted && !br.last_error) return -1;
+        if (br.last_error && hard_err.ok) {
+            WINPORT(SetLastError)(br.last_error);
+            return FALSE;
+        }
     }
     if (!hard_err.ok) {
         SetErrorFromStatus(hard_err);
@@ -2123,7 +2134,8 @@ int MTPPlugin::InDeviceCopyMoveTo(PluginPanelItem* panel_item, int items_number,
     if (!fallback.empty()) {
         DBG("InDeviceCopyMoveTo: host-mediated fallback for %zu item(s)\n", fallback.size());
         auto fb = RunHostFallbackBatch(fallback, move, &fallback_ok);
-        if (!fb.ok && fb.code != proto::ErrorCode::Cancelled && fallback_ok == 0) {
+        if (!fb.ok) {
+            if (fb.code == proto::ErrorCode::Cancelled) return -1;
             SetErrorFromStatus(fb);
             MTPDialogs::MessageWrapped(FMSG_WARNING | FMSG_MB_OK,
                 move ? Lng(MMoveFailed) : Lng(MCopyFailed),
@@ -2132,12 +2144,15 @@ int MTPPlugin::InDeviceCopyMoveTo(PluginPanelItem* panel_item, int items_number,
         }
     }
 
+    // TRUE makes FileList clear every mark. For partial completion it
+    // consumes the individual PPIF_SELECTED flags instead.
+    if (first_pass_ok + fallback_ok != work.size()) return FALSE;
     g_Info.Control(PANEL_ACTIVE, FCTL_CLEARSELECTION, 0, 0);
     g_Info.Control(PANEL_ACTIVE, FCTL_UPDATEPANEL, 0, 0);
     g_Info.Control(PANEL_ACTIVE, FCTL_REDRAWPANEL, 0, 0);
     DBG("InDeviceCopyMoveTo: done first_pass_ok=%zu fallback_ok=%zu\n",
         first_pass_ok, fallback_ok);
-    return (first_pass_ok + fallback_ok) > 0 ? TRUE : FALSE;
+    return TRUE;
 }
 
 MTPPlugin::PathResolution MTPPlugin::ResolveNewNamePath(const std::string& input,
@@ -2157,31 +2172,14 @@ MTPPlugin::PathResolution MTPPlugin::ResolveNewNamePath(const std::string& input
     // Trailing slash → destination is a folder; basename = src_name.
     const bool trailing_sep = (input.back() == '/' || input.back() == '\\');
 
-    std::vector<std::string> parts;
-    std::string cur;
-    for (char c : input) {
-        if (c == '/' || c == '\\') {
-            if (!cur.empty()) parts.push_back(std::move(cur));
-            cur.clear();
-        } else {
-            cur.push_back(c);
-        }
-    }
-    if (!cur.empty()) parts.push_back(std::move(cur));
-    if (parts.empty()) return out;
-
-    // Storage-rooted: leading "Internal/..."/"External/..." walks from storage root so prompt prefills round-trip cleanly.
-    if (!parts.empty() && !ctx_storage_name.empty()
-            && parts.front() == ctx_storage_name) {
-        out.parent = kRootParent;  // walk from storage root
-        parts.erase(parts.begin());
-        if (parts.empty()) {
-            // Bare "Internal" → storage root, basename = src_name.
-            if (src_name.empty()) return out;
+    bool rooted;
+    auto parts = SplitStoragePath(input, ctx_storage_name, out.parent, rooted);
+    if (parts.empty()) {
+        if (rooted && !src_name.empty()) {
             out.basename = src_name;
             out.ok = true;
-            return out;
         }
+        return out;
     }
 
     // 1=handled, 0=not dot-special, -1=can't (e.g. ".." at root).
@@ -2340,7 +2338,10 @@ bool MTPPlugin::ShiftF5CopyInPlace() {
         bool overwrite_all = false, skip_all = false, newer_all = false, rename_all = false;
         for (uint32_t h : handles) {
             auto stat = _backend->Stat(h);
-            if (!stat.ok) continue;
+            if (!stat.ok) {
+                SetErrorFromStatus(proto::Status::Failure(stat.code, stat.message));
+                return true;
+            }
             // single: resolver-supplied basename; multi: source names (".copy" suffix when dst==source dir to avoid collision).
             std::string new_name;
             if (!multi) {
@@ -2390,6 +2391,7 @@ bool MTPPlugin::ShiftF5CopyInPlace() {
     }
 
     // First pass: device CopyObject + aside-rename overwrite; Unsupported items queue for host fallback.
+    size_t completed = 0;
     std::vector<HostFallbackItem> fallback;
     proto::Status hard_err = proto::OkStatus();
     {
@@ -2405,13 +2407,13 @@ bool MTPPlugin::ShiftF5CopyInPlace() {
         units.reserve(work.size());
         for (auto& it_ref : work) {
             const RecursiveStats stats = it_ref.rstats;
-            Item it = it_ref;
+            const auto& it = it_ref;
             WorkUnit u;
             u.display_name = StrMB2Wide(it.new_name);
             u.is_directory = it.stat.is_dir;
             u.total_bytes = stats.size;
             u.total_files = std::max<uint64_t>(stats.count, 1);
-            u.execute = [this, it, stats, ctx](ProgressTracker& tr) -> int {
+            u.execute = [this, &it, stats, ctx](ProgressTracker& tr) -> int {
                 if (it.skip) { tr.MarkSkipped(); return 0; }
                 // Opaque libmtp op — pin the bar so the modal stays alive.
                 tr.PinNearDone(it.new_name);
@@ -2467,10 +2469,12 @@ bool MTPPlugin::ShiftF5CopyInPlace() {
             };
             units.push_back(std::move(u));
         }
-        RunBatch(/*is_move=*/false, /*is_upload=*/false,
+        auto result = RunBatch(/*is_move=*/false, /*is_upload=*/false,
                  StrMB2Wide(BuildPanelRelativePath()),
                  StrMB2Wide(BuildPanelRelativePath()),
                  std::move(units));
+        if (result.aborted) return true;
+        completed = result.success_count;
     }
     if (!hard_err.ok) {
         SetErrorFromStatus(hard_err);
@@ -2482,14 +2486,15 @@ bool MTPPlugin::ShiftF5CopyInPlace() {
     if (!fallback.empty()) {
         size_t fb_ok = 0;
         auto fb = RunHostFallbackBatch(fallback, /*move=*/false, &fb_ok);
-        if (!fb.ok && fb.code != proto::ErrorCode::Cancelled && fb_ok == 0) {
+        completed += fb_ok;
+        if (!fb.ok && fb.code != proto::ErrorCode::Cancelled) {
             SetErrorFromStatus(fb);
             MTPDialogs::MessageWrapped(FMSG_WARNING | FMSG_MB_OK,
                 Lng(MCopyFailed), StrMB2Wide(CleanErrorMessage(fb.message)));
         }
     }
 
-    g_Info.Control(PANEL_ACTIVE, FCTL_CLEARSELECTION, 0, 0);
+    if (completed == handles.size()) g_Info.Control(PANEL_ACTIVE, FCTL_CLEARSELECTION, 0, 0);
     RefreshPanel();
     return true;
 }
@@ -2612,14 +2617,17 @@ bool MTPPlugin::RenameSelectedItem() {
                 uint64_t dst_show = k.is_dir
                     ? ComputeRecursiveSize(k.storage_id, k.handle)
                     : k.size;
-                OverwriteDialog dlg(StrMB2Wide(new_name),
-                                    src_show, src_mt,
-                                    dst_show, static_cast<int64_t>(k.mtime_epoch));
-                auto choice = dlg.Ask();
-                if (choice == OverwriteDialog::SKIP || choice == OverwriteDialog::SKIP_ALL) {
-                    return true;
+                bool overwrite_all = false, skip_all = false, newer_all = false, rename_all = false;
+                const auto choice = OverwriteDialog::AskSticky(StrMB2Wide(new_name),
+                    src_show, src_mt, dst_show, static_cast<int64_t>(k.mtime_epoch),
+                    overwrite_all, skip_all, newer_all, rename_all);
+                if (choice == OverwriteDialog::D_RENAME) {
+                    DestinationIndex existing(std::move(kids.value), _backend->StorageIsCaseInsensitive(dst_storage));
+                    new_name = existing.FindFreeName(new_name);
+                    if (new_name.empty()) { WINPORT(SetLastError)(EEXIST); return false; }
+                    break;
                 }
-                if (choice == OverwriteDialog::CANCEL) return true;
+                if (choice != OverwriteDialog::D_OVERWRITE) return true;
                 // Aside-rename overwrite: restore on failure, no data loss.
                 std::string aside = AsideName(k.name);
                 auto rn = _backend->Rename(k.handle, aside);
@@ -2781,7 +2789,10 @@ bool MTPPlugin::CrossPanelCopyMoveSameDevice(bool move) {
         bool overwrite_all = false, skip_all = false, newer_all = false, rename_all = false;
         for (uint32_t h : handles) {
             auto stat = _backend->Stat(h);
-            if (!stat.ok) continue;
+            if (!stat.ok) {
+                SetErrorFromStatus(proto::Status::Failure(stat.code, stat.message));
+                return true;
+            }
             DeviceCopyItem it;
             it.handle = h;
             it.stat = stat.value;
@@ -2840,7 +2851,7 @@ bool MTPPlugin::CrossPanelCopyMoveSameDevice(bool move) {
                            StrMB2Wide(dst->BuildPanelRelativePath()),
                            std::move(units));
         first_pass_ok = static_cast<size_t>(br.success_count);
-        if (br.aborted && first_pass_ok == 0 && fallback.empty()) {
+        if (br.aborted) {
             return true;
         }
     }
@@ -2856,7 +2867,7 @@ bool MTPPlugin::CrossPanelCopyMoveSameDevice(bool move) {
     if (!fallback.empty()) {
         DBG("CrossPanel: host-mediated fallback for %zu item(s)\n", fallback.size());
         auto fb = RunHostFallbackBatch(fallback, move, &fallback_ok);
-        if (!fb.ok && fb.code != proto::ErrorCode::Cancelled && fallback_ok == 0) {
+        if (!fb.ok && fb.code != proto::ErrorCode::Cancelled) {
             SetErrorFromStatus(fb);
             MTPDialogs::MessageWrapped(FMSG_WARNING | FMSG_MB_OK,
                 move ? Lng(MMoveFailed) : Lng(MCopyFailed),
@@ -2864,7 +2875,8 @@ bool MTPPlugin::CrossPanelCopyMoveSameDevice(bool move) {
         }
     }
 
-    g_Info.Control(PANEL_ACTIVE, FCTL_CLEARSELECTION, 0, 0);
+    if (first_pass_ok + fallback_ok == handles.size())
+        g_Info.Control(PANEL_ACTIVE, FCTL_CLEARSELECTION, 0, 0);
     g_Info.Control(PANEL_ACTIVE, FCTL_UPDATEPANEL, 0, 0);
     g_Info.Control(PANEL_ACTIVE, FCTL_REDRAWPANEL, 0, 0);
     g_Info.Control(PANEL_PASSIVE, FCTL_UPDATEPANEL, 0, 0);
@@ -3197,12 +3209,13 @@ WorkUnit MTPPlugin::MakeDeviceCopyMoveUnit(const DeviceCopyItem& it,
             return renaming ? _backend->Rename(copied.value, dst_name) : proto::OkStatus();
         });
         if (st.ok) {
+            if (it.source_item) it.source_item->Flags &= ~PPIF_SELECTED;
             return 0;
         }
         if (st.code == proto::ErrorCode::Unsupported) {
             ctx.fallback->push_back({it.handle, it.stat, ctx.dst_storage,
                                      ctx.dst_parent, dst_name, stats.size,
-                                     std::max<uint64_t>(stats.count, 1), it.overwrite ? it.overwrite->handle : 0});
+                                     std::max<uint64_t>(stats.count, 1), it.overwrite ? it.overwrite->handle : 0, it.source_item});
             tr.MarkSkipped();
             return 0;
         }
@@ -3266,6 +3279,7 @@ proto::Status MTPPlugin::RunHostFallbackBatch(const std::vector<HostFallbackItem
                     return MapErrorToErrno(del);
                 }
             }
+            if (it.source_item) it.source_item->Flags &= ~PPIF_SELECTED;
             return 0;
         };
         units.push_back(std::move(u));

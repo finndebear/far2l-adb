@@ -6,6 +6,7 @@
 #include "farplug-wide.h"
 #include <utils.h>
 #include <DeleteDialogLoop.h>
+#include <FormatFileInfo.h>
 #include <algorithm>
 #include <chrono>
 #include <sstream>
@@ -308,31 +309,6 @@ bool AbortConfirmDialog::Ask() {
     return (reply == _i_confirm || reply < 0);
 }
 
-static std::wstring FormatFileInfo(const wchar_t* label, uint64_t size, int64_t mtime) {
-    // Native far2l format (copy.cpp:3090): 17-col label + 25-col size + date/time; padding intentional, don't compress.
-    std::wostringstream out;
-    out << label;
-    int pad = 17 - (int)wcslen(label);
-    if (pad < 1) pad = 1;
-    out << std::wstring(pad, L' ');
-    std::wstring sz = std::to_wstring(size);
-    if (sz.size() < 25) out << std::wstring(25 - sz.size(), L' ');
-    out << sz;
-    if (mtime > 0) {
-        std::time_t t = static_cast<std::time_t>(mtime);
-        std::tm tm{};
-        if (localtime_r(&t, &tm)) {
-            wchar_t buf[64];
-            swprintf(buf, sizeof(buf)/sizeof(buf[0]),
-                     L" %02d-%02d-%04d %02d:%02d:%02d",
-                     tm.tm_mday, tm.tm_mon + 1, tm.tm_year + 1900,
-                     tm.tm_hour, tm.tm_min, tm.tm_sec);
-            out << buf;
-        }
-    }
-    return out.str();
-}
-
 OverwriteDialog::OverwriteDialog(const std::wstring& dest_name,
                                  uint64_t src_size, int64_t src_mtime,
                                  uint64_t dst_size, int64_t dst_mtime,
@@ -408,7 +384,9 @@ OverwriteDialog::Decision OverwriteDialog::AskSticky(
     if (overwrite_all) return D_OVERWRITE;
     if (skip_all)      return D_SKIP;
     if (rename_all)    return D_RENAME;
-    if (newer_all)     return (src_mtime > dst_mtime) ? D_OVERWRITE : D_SKIP;
+    // A missing or invalid device date is unknown, not older than a known date.
+    const Decision newer = dst_mtime > 0 && src_mtime > dst_mtime ? D_OVERWRITE : D_SKIP;
+    if (newer_all)     return newer;
     OverwriteDialog dlg(dest_name, src_size, src_mtime, dst_size, dst_mtime,
                         std::move(view_new), std::move(view_existing));
     switch (dlg.Ask()) {
@@ -416,8 +394,8 @@ OverwriteDialog::Decision OverwriteDialog::AskSticky(
         case SKIP:           return D_SKIP;
         case OVERWRITE_ALL:  overwrite_all = true; return D_OVERWRITE;
         case SKIP_ALL:       skip_all = true;      return D_SKIP;
-        case ONLY_NEWER:     return (src_mtime > dst_mtime) ? D_OVERWRITE : D_SKIP;
-        case ONLY_NEWER_ALL: newer_all = true;     return (src_mtime > dst_mtime) ? D_OVERWRITE : D_SKIP;
+        case ONLY_NEWER:     return newer;
+        case ONLY_NEWER_ALL: newer_all = true;     return newer;
         case RENAME:         return D_RENAME;
         case RENAME_ALL:     rename_all = true;    return D_RENAME;
         case CANCEL:         return D_CANCEL;

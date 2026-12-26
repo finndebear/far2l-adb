@@ -173,10 +173,12 @@ BatchResult RunBatch(bool is_move, bool is_upload,
 		} catch (const std::exception& ex) {
 			DBG("RunBatch worker exception: %s\n", ex.what());
 			result.last_error = EIO;
+			result.aborted = true;
 			state.SetAborting();
 		} catch (...) {
 			DBG("RunBatch worker: unknown exception\n");
 			result.last_error = EIO;
+			result.aborted = true;
 			state.SetAborting();
 		}
 	});
@@ -192,20 +194,25 @@ BatchResult RunBatchSilent(std::vector<WorkUnit> units)
 	ProgressState dummy;
 	dummy.Reset();
 	uint64_t bytes_done = 0, files_done = 0;
-	for (auto& u : units) {
-		ProgressTracker tr(dummy, bytes_done, files_done,
-		                   u.total_bytes, u.total_files);
-		int r = u.execute ? u.execute(tr) : 0;
-		if (tr.Skipped()) {
-			// no credit
-		} else if (r == 0) {
-			++result.success_count;
-			bytes_done += u.total_bytes;
-			files_done += u.total_files;
-		} else {
-			result.last_error = r;
+	try {
+		for (auto& u : units) {
+			ProgressTracker tr(dummy, bytes_done, files_done,
+			                   u.total_bytes, u.total_files);
+			int r = u.execute ? u.execute(tr) : 0;
+			if (tr.Skipped()) {
+				// no credit
+			} else if (r == 0) {
+				++result.success_count;
+				bytes_done += u.total_bytes;
+				files_done += u.total_files;
+			} else {
+				result.last_error = r;
+			}
+			if (tr.HaltRequested()) break;
 		}
-		if (tr.HaltRequested()) break;
+	} catch (...) {
+		result.last_error = EIO;
+		result.aborted = true;
 	}
 	return result;
 }
