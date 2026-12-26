@@ -86,6 +86,7 @@ int main(){
 
 check('Hexitor partial writes, failed writes, target and retry dialog',r'''
 #include <cassert>
+#include <cstdint>
 #include <map>
 #include <vector>
 #include <string>
