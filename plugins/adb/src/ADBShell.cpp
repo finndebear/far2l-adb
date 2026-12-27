@@ -36,6 +36,7 @@
 extern char** environ;
 
 static std::string _adbPath;
+static std::string _adbSearchReport;
 static std::mutex _adbPathMutex;
 
 // Get current time in microseconds
@@ -150,10 +151,18 @@ static bool tryAdbPath(const std::string& path, int budget_ms) {
 }
 
 std::string ADBShell::findAdbExecutable() {
+    return findAdbExecutable(nullptr);
+}
+
+std::string ADBShell::findAdbExecutable(std::ostringstream *diagnostics) {
     // Fast path: return cached result without expensive search
     {
         std::lock_guard<std::mutex> lock(_adbPathMutex);
-        if (!_adbPath.empty()) return _adbPath;
+        // A failed search leaves the path empty but still caches a diagnostic report.
+        if (!_adbPath.empty() || !_adbSearchReport.empty()) {
+            if (diagnostics) *diagnostics << _adbSearchReport;
+            return _adbPath;
+        }
     }
 
     // Search without holding the mutex: tryAdbPath() fork()s and holding a mutex across fork() is POSIX-unsafe.
@@ -172,15 +181,32 @@ std::string ADBShell::findAdbExecutable() {
     const auto budget_left = [&budget_ms_left]() { return budget_ms_left() > 0; };
 
     std::string found;
+    std::ostringstream report;
+    const char* path_env = getenv("PATH");
+    report << "ADB executable search\n\n"
+           << "PATH inherited by far2l: " << (path_env ? path_env : "(not set)") << "\n\n"
+           << "This is the environment far2l started with. An interactive bash inside far2l may\n"
+           << "change its own PATH in .bashrc; that PATH is not used by this plugin.\n\n"
+           << "Candidates checked:\n";
+
+    auto probe = [&](const std::string& path) {
+        if (!budget_left()) {
+            report << path << " — not checked (search time limit)\n";
+            return false;
+        }
+        const bool ok = tryAdbPath(path, budget_ms_left());
+        report << path << (ok ? " — found\n" : " — not found\n");
+        return ok;
+    };
 
     // Resolve PATH before forking, so no PATH lookup is needed in the child.
-    if (const char* path = getenv("PATH")) {
-        std::string_view paths(path);
+    if (path_env) {
+        std::string_view paths(path_env);
         while (budget_left()) {
             auto separator = paths.find(':');
             std::string candidate(paths.substr(0, separator));
             candidate += candidate.empty() ? "./adb" : "/adb";
-            if (tryAdbPath(candidate, budget_ms_left())) {
+            if (probe(candidate)) {
                 found = std::move(candidate);
                 break;
             }
@@ -198,7 +224,7 @@ std::string ADBShell::findAdbExecutable() {
 
     for (const char* path : adb_paths) {
         if (!found.empty() || !budget_left()) break;
-        if (path && path[0] && tryAdbPath(path, budget_ms_left())) {
+        if (path && path[0] && probe(path)) {
             found = path;
             break;
         }
@@ -207,48 +233,54 @@ std::string ADBShell::findAdbExecutable() {
     if (found.empty() && budget_left()) {
         const char* android_home = getenv("ANDROID_HOME");
         DBG("ANDROID_HOME = %s\n", android_home ? android_home : "(not set)");
+        report << "ANDROID_HOME: " << (android_home ? android_home : "(not set)") << "\n";
         if (android_home) {
             std::string sdk_path = std::string(android_home) + "/platform-tools/adb";
-            if (tryAdbPath(sdk_path, budget_ms_left())) found = sdk_path;
+            if (probe(sdk_path)) found = sdk_path;
         }
     }
 
     if (found.empty() && budget_left()) {
         const char* android_sdk_root = getenv("ANDROID_SDK_ROOT");
         DBG("ANDROID_SDK_ROOT = %s\n", android_sdk_root ? android_sdk_root : "(not set)");
+        report << "ANDROID_SDK_ROOT: " << (android_sdk_root ? android_sdk_root : "(not set)") << "\n";
         if (android_sdk_root) {
             std::string sdk_path = std::string(android_sdk_root) + "/platform-tools/adb";
-            if (tryAdbPath(sdk_path, budget_ms_left())) found = sdk_path;
+            if (probe(sdk_path)) found = sdk_path;
         }
     }
 
     if (found.empty() && budget_left()) {
         const char* home = getenv("HOME");
         DBG("HOME = %s\n", home ? home : "(not set)");
+        report << "HOME: " << (home ? home : "(not set)") << "\n";
         if (home) {
             // macOS: ~/Library/Android/sdk/platform-tools/adb
             std::string mac_adb = std::string(home) + "/Library/Android/sdk/platform-tools/adb";
-            if (tryAdbPath(mac_adb, budget_ms_left())) {
+            if (probe(mac_adb)) {
                 found = mac_adb;
             } else {
                 // Linux: ~/Android/sdk/platform-tools/adb
                 std::string linux_adb = std::string(home) + "/Android/sdk/platform-tools/adb";
-                if (tryAdbPath(linux_adb, budget_ms_left())) found = linux_adb;
+                if (probe(linux_adb)) found = linux_adb;
             }
         }
     }
 
     if (found.empty()) {
         DBG("ERROR: Could not find ADB executable anywhere!\n");
-        return "";
+        report << "\nNo working adb executable was found.\n"
+               << "Restart far2l after installing ADB or changing PATH.\n";
     }
 
-    // Cache result under lock
-    {
-        std::lock_guard<std::mutex> lock(_adbPathMutex);
+    // Keep the path and its diagnostics together if another search won the race.
+    std::lock_guard<std::mutex> lock(_adbPathMutex);
+    if (_adbPath.empty()) {
         _adbPath = found;
+        _adbSearchReport = report.str();
     }
-    return found;
+    if (diagnostics) *diagnostics << _adbSearchReport;
+    return _adbPath;
 }
 
 // Marker suffixes bracketing each command's response; shared so writeCommand emitter and readResponse parser can't drift.

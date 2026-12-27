@@ -266,6 +266,7 @@ private:
 	int AccessTimeUpdateRequired;
 
 	int UpdateRequired, UpdateRequiredMode, UpdateDisabled;
+	bool DirSizeSortPending = false;
 	int SortGroupsRead;
 	int InternalProcessKey;
 
@@ -282,6 +283,8 @@ private:
 	void CorrectPosition();
 	void ShowFileList(int Fast);
 	void ShowList(int ShowStatus, int StartColumn, OpenPluginInfo &Info);
+	void ShowDirSizeProgress(int ItemIndex, const struct DirInfo &Info);
+	int MouseColumnOffset(int ScreenX) const;
 	void SetShowColor(int Position, int ColorType = HIGHLIGHTCOLORTYPE_FILE);
 	DWORD64 GetShowColor(int Position, int ColorType);
 	void ShowSelectedSize();
@@ -297,7 +300,7 @@ private:
 	bool ProcessEnter_ChangeDir(const wchar_t *dir, const wchar_t *select_file = nullptr);
 	// ChangeDir возвращает FALSE, eсли не смогла выставить заданный путь
 	BOOL ChangeDir(const wchar_t *NewDir, BOOL IsUpdated = TRUE);
-	void CountDirSize(DWORD PluginFlags);
+	void CountDirSize(OpenPluginInfo &PluginInfo);
 	void Process_PlaceOnCmdLine(FileListItem* item, FarKey Key);
 	/*
 		$ 19.03.2002 DJ

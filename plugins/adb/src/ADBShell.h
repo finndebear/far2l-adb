@@ -3,6 +3,7 @@
 // Standard library includes
 #include <string>
 #include <chrono>
+#include <sstream>
 #include <memory>
 #include <cstdint>
 #include <atomic>
@@ -48,6 +49,7 @@ public:
     static constexpr int kPtyExitFailed = -3;
     static int lastPtyExit() { return _last_pty_exit; }
     static std::string findAdbExecutable();
+    static std::string findAdbExecutable(std::ostringstream *diagnostics);
 
 private:
     std::string _device_serial;
