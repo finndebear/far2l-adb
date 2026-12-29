@@ -148,6 +148,10 @@ int main(int argc, char **argv){
     std::ofstream("c")<<'c'; assert(!rename("c","b"));
     assert(v.Iterate(true)); v.FinishPrefetch();
     assert(v._orig_image.pixel=='c' && DecoderFactory::calls==3);
+    // A discarded version must never be selectable again, even if a later
+    // replacement reuses the first file's inode and timestamps.
+    for (const auto* slot : {&v._prefetch_next, &v._prefetch_prev})
+        assert(!slot->valid || slot->file!="b");
     v.RequestResolution(0); v._fullres_thread.join();
     std::ofstream("d")<<'d'; assert(!rename("d","b"));
     assert(!v.ApplyPendingFullRes() && v._orig_image.pixel=='c');

@@ -34,18 +34,20 @@ static std::string contents(const char* path)
 	return {std::istreambuf_iterator<char>(in), {}};
 }
 
-enum class Action { Copy, Cancel, CancelLater, Truncate, Replace, EditTarget, EditSource };
+enum class Action { Copy, Cancel, CancelLater, CancelVerify, Truncate, Replace, EditTarget, EditSource };
 struct Progress {
 	Action action;
 	unsigned calls = 0;
 };
 
-static DWORD CALLBACK progress(LARGE_INTEGER, LARGE_INTEGER copied, LARGE_INTEGER, LARGE_INTEGER,
+static DWORD CALLBACK progress(LARGE_INTEGER total, LARGE_INTEGER copied, LARGE_INTEGER, LARGE_INTEGER,
 		DWORD, DWORD, HANDLE, HANDLE, LPVOID context)
 {
 	auto& state = *static_cast<Progress*>(context);
 	// Bound the old loop even when a read succeeds with zero bytes.
 	if (++state.calls > 10) return PROGRESS_CANCEL;
+	if (state.action == Action::CancelVerify && total.QuadPart && copied.QuadPart == total.QuadPart)
+		return PROGRESS_CANCEL;
 	if (state.action == Action::Cancel || (state.action == Action::CancelLater && copied.QuadPart))
 		return PROGRESS_CANCEL;
 	if (state.calls == 1 && state.action == Action::Truncate)
@@ -118,6 +120,12 @@ static void check_destination()
 		require(contents("target") == "previous" && fs::equivalent("target", "old-link"), "lost target");
 		require(contents("source") == source && !wcscmp(f.name(), L"source"), "changed editor");
 	}
+	Progress verify{Action::CancelVerify};
+	require(f.save_as(L"target", {{1, 'X'}}, progress, &verify) == ERROR_CANCELLED,
+			"verification could not be cancelled");
+	require(contents("target") == "previous" && fs::equivalent("target", "old-link")
+			&& !wcscmp(f.name(), L"source"), "verification cancellation changed target or editor");
+
 	Progress cancel{Action::Cancel};
 	require(f.save_as(L"new", {}, progress, &cancel) != 0 && !fs::exists("new"), "partial new file");
 
@@ -172,6 +180,7 @@ static void check_destination()
 	require(!stat("target", &st) && (st.st_mode & 0777) == 0600, "changed access mode");
 	require(!wcscmp(f.name(), L"target") && f.size() == source.size(), "editor did not switch");
 	require(f.save({{1, 'b'}}) == 0 && contents("target")[1] == 'b', "wrong active handle");
+	copy.calls = 0;
 	require(f.save_as(L"new", {}, progress, &copy) == 0 && contents("new") == contents("target"),
 			"save to new file");
 

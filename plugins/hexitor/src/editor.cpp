@@ -1365,10 +1365,13 @@ void editor::update_screen()
 
 //###
 
-DWORD CALLBACK editor::copy_progress_routine(LARGE_INTEGER, LARGE_INTEGER total_transferred, LARGE_INTEGER, LARGE_INTEGER, DWORD, DWORD, HANDLE, HANDLE, LPVOID lp_data)
+DWORD CALLBACK editor::copy_progress_routine(LARGE_INTEGER, LARGE_INTEGER total_transferred, LARGE_INTEGER,
+		LARGE_INTEGER phase_done, DWORD phase, DWORD, HANDLE, HANDLE, LPVOID lp_data)
 {
 	progress* pw = reinterpret_cast<progress*>(lp_data);
-	pw->update(total_transferred.QuadPart);
+	// Both the copy and the verification read must complete before publication.
+	const UINT64 verified = phase == 2 ? phase_done.QuadPart : 0;
+	pw->update((total_transferred.QuadPart + verified) / 2);
 	bool interrupted = progress::aborted();
 	if (interrupted) {
 		const wchar_t* msg[] = {

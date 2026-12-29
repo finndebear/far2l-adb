@@ -21,6 +21,7 @@
 #include <ScopeHelpers.h>
 #include <FileVersion.h>
 #include <algorithm>
+#include <cstring>
 #include <fcntl.h>
 #include <filesystem>
 #include <unistd.h>
@@ -181,32 +182,44 @@ DWORD file::save_as(const wchar_t* file_name, const map<UINT64, BYTE>& upd_data,
 
 	StagedFile stage(destination, confirmation ? *confirmation : approved);
 	if (!stage) return errno;
-	FDScope out(stage.Path().c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+	FDScope out(stage.Path().c_str(), O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
 	if (!out.Valid()) return errno;
-	const DWORD rc = set_position(0);
-	if (rc != ERROR_SUCCESS) return rc;
 
-	// Apply the edits while copying. Only the private file can be partial.
-	auto edit = upd_data.begin();
-	LARGE_INTEGER copied{};
-	BYTE buffer[4096];
-	while (copied.QuadPart < source.st_size) {
-		if (progress_routine && progress_routine({}, copied, {}, {}, 0, 0, nullptr, nullptr, data) == PROGRESS_CANCEL)
-			return ERROR_CANCELLED;
+	// Same-size rewrites can share a timestamp. Replay the edits on a fresh
+	// read and check the staged bytes before publishing, even if stat matches.
+	LARGE_INTEGER total{};
+	total.QuadPart = source.st_size;
+	BYTE buffer[4096], staged_bytes[sizeof(buffer)];
+	for (bool verify : {false, true}) {
+		const DWORD rc = set_position(0);
+		if (rc != ERROR_SUCCESS) return rc;
+		if (verify && lseek(out, 0, SEEK_SET) == -1) return errno;
 
-		const UINT64 offset = copied.QuadPart;
-		const DWORD requested = static_cast<DWORD>(std::min<UINT64>(sizeof(buffer), _size - offset));
-		DWORD count = 0;
-		if (!ReadFile(_handle, buffer, requested, &count, nullptr))
-			return GetLastError();
-		if (!count) return EIO;
-		while (edit != upd_data.end() && edit->first < offset + count) {
-			buffer[edit->first - offset] = edit->second;
-			++edit;
+		auto edit = upd_data.begin();
+		LARGE_INTEGER done{};
+		while (done.QuadPart < source.st_size) {
+			if (progress_routine && progress_routine(total, verify ? total : done, total, done,
+					verify ? 2 : 1, 0, nullptr, nullptr, data) == PROGRESS_CANCEL)
+				return ERROR_CANCELLED;
+
+			const UINT64 offset = done.QuadPart;
+			const DWORD requested = static_cast<DWORD>(std::min<UINT64>(sizeof(buffer), _size - offset));
+			DWORD count = 0;
+			if (!ReadFile(_handle, buffer, requested, &count, nullptr))
+				return GetLastError();
+			if (!count) return EIO;
+			while (edit != upd_data.end() && edit->first < offset + count) {
+				buffer[edit->first - offset] = edit->second;
+				++edit;
+			}
+			if (verify) {
+				if (ReadAll(out, staged_bytes, count) != count) return EIO;
+				if (std::memcmp(buffer, staged_bytes, count) != 0) return ESTALE;
+			} else if (WriteAll(out, buffer, count) != count) {
+				return errno ? errno : ERROR_WRITE_FAULT;
+			}
+			done.QuadPart += count;
 		}
-		if (WriteAll(out, buffer, count) != count)
-			return errno ? errno : ERROR_WRITE_FAULT;
-		copied.QuadPart += count;
 	}
 
 	if (approved.exists) {

@@ -73,14 +73,18 @@ try {
 	{
 		std::lock_guard<std::mutex> lk(_prefetch_mtx);
 		PrefetchedImage* hit = nullptr;
-		if (_prefetch_next.valid && _prefetch_next.file == _render_file &&
-		    SameFileVersion(_prefetch_next.version, _render_stat) &&
-		    (_prefetch_next.max_pixel_size == maxPixelSize || _prefetch_next.info.fullResolution || maxPixelSize == 0)) {
-			hit = &_prefetch_next;
-		} else if (_prefetch_prev.valid && _prefetch_prev.file == _render_file &&
-		           SameFileVersion(_prefetch_prev.version, _render_stat) &&
-		           (_prefetch_prev.max_pixel_size == maxPixelSize || _prefetch_prev.info.fullResolution || maxPixelSize == 0)) {
-			hit = &_prefetch_prev;
+		for (auto *slot : {&_prefetch_next, &_prefetch_prev}) {
+			if (!slot->valid || slot->file != _render_file) continue;
+			if (!SameFileVersion(slot->version, _render_stat)) {
+				// Retire a known-stale entry even if a later replacement
+				// happens to reuse its inode and timestamps.
+				slot->valid = false;
+				slot->file.clear();
+				slot->image.Resize();
+			} else if (!hit && (slot->max_pixel_size == maxPixelSize ||
+			           slot->info.fullResolution || maxPixelSize == 0)) {
+				hit = slot;
+			}
 		}
 
 		if (hit) {
