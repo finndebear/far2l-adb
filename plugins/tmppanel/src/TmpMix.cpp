@@ -40,6 +40,8 @@ void FreePanelItems(PluginPanelItem *Items, DWORD Total)
 		for (DWORD I = 0; I < Total; I++) {
 			if (Items[I].Owner)
 				free((void *)Items[I].Owner);
+			if (Items[I].Group)
+				free((void *)Items[I].Group);
 			if (Items[I].FindData.lpwszFileName)
 				free((void *)Items[I].FindData.lpwszFileName);
 		}

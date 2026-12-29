@@ -90,9 +90,17 @@ int main(int argc, char** argv) {
     SaveAs(0);
     assert(!stat("memo.txt",&mode) && (mode.st_mode & 0777)==0644);
     assert(save_errors == 1 && g_far.confirmations == 2 && ReadMemo() == std::string(4096, 'x'));
+    assert(Close(0, DN_CLOSE) && save_errors==1 && g_loadedContent==unsaved);
+    unsaved=L"another edit";
+    assert(Close(0, DN_CLOSE) && ReadMemo()=="another edit");
+    unsaved.assign(4096,L'x');
     assert(!chmod("memo.txt",0600));
     SaveAs(0);
     assert(!stat("memo.txt",&mode) && (mode.st_mode & 0777)==0600);
+    std::ofstream("memo.txt")<<"external";
+    unsaved=L"more work";
+    assert(!Close(0, DN_CLOSE) && ReadMemo()=="external" && save_errors==2);
+    unsaved.assign(4096,L'x');
     save_errors = 0;
     assert(!rename("old", "memo.txt"));
     assert(LoadFile(0,g_loadedContent));

@@ -28,3 +28,20 @@ fail=true;wchar_t out[10];assert(!GetFullPathName(L"relative",10,out,nullptr));
 assert(!GetFullPathName(nullptr,0,nullptr,nullptr));assert(!GetFullPathName(L"",0,nullptr,nullptr));
 }
 ''')
+
+check('Basenames are independent values without an intermediate path copy', r'''
+#include <cassert>
+#include "utils.h"
+int main() {
+    const std::string input(4096, 'a');
+    assert(ExtractFileName(input) == input);
+    assert(ExtractFileName(input+"/item") == "item");
+    assert(ExtractFileName(std::string("dir/")).empty());
+    assert(ExtractFileName(std::string()).empty());
+    assert(ExtractFileName(std::wstring(L"folder:label"), L':') == L"label");
+    std::wstring original(L"/root/test");
+    auto name = ExtractFileName(original);
+    name[0] = L'T';
+    assert(original == L"/root/test" && name == L"Test");
+}
+''')

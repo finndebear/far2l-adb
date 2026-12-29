@@ -28,3 +28,7 @@ add_custom_target(copy_jumpword_configs
    COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_SOURCE_DIR}/configs "${INSTALL_DIR}/Plugins/jumpword"
 )
 add_dependencies(jumpword copy_jumpword_configs)
+
+if(TESTING)
+    add_subdirectory(tests)
+endif()

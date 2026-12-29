@@ -19,7 +19,7 @@
 
 #include "file.h"
 #include <ScopeHelpers.h>
-#include <StagedFile.h>
+#include <FileVersion.h>
 #include <algorithm>
 #include <fcntl.h>
 #include <filesystem>
@@ -84,20 +84,18 @@ DWORD file::switch_mode()
 
 	HANDLE fh = INVALID_HANDLE_VALUE;
 
-	DWORD rc = ERROR_SUCCESS;
-
-	rc = open_file(!_rw_mode, fh);
-	if (rc == ERROR_SUCCESS)
-		rc = get_file_size(fh, _size);
-	else
+	DWORD rc = open_file(!_rw_mode, fh);
+	if (rc != ERROR_SUCCESS) return rc;
+	rc = get_file_size(fh, _size);
+	if (rc != ERROR_SUCCESS) {
 		CloseHandle(fh);
-	if (rc == ERROR_SUCCESS) {
-		close();
-		_rw_mode = !_rw_mode;
-		_handle = fh;
+		return rc;
 	}
 
-	return rc;
+	close();
+	_rw_mode = !_rw_mode;
+	_handle = fh;
+	return ERROR_SUCCESS;
 }
 
 
@@ -150,7 +148,8 @@ DWORD file::save(const map<UINT64, BYTE>& upd_data)
 }
 
 
-DWORD file::save_as(const wchar_t* file_name, const map<UINT64, BYTE>& upd_data, LPPROGRESS_ROUTINE progress_routine, LPVOID data)
+DWORD file::save_as(const wchar_t* file_name, const map<UINT64, BYTE>& upd_data, LPPROGRESS_ROUTINE progress_routine, LPVOID data,
+		const ApprovedDestination* confirmation)
 {
 	assert(file_name && *file_name);
 	assert(_handle != INVALID_HANDLE_VALUE);
@@ -175,12 +174,12 @@ DWORD file::save_as(const wchar_t* file_name, const map<UINT64, BYTE>& upd_data,
 			return ERROR_INVALID_PARAMETER;
 		if (access(destination.c_str(), W_OK) != 0)
 			return errno;
-		approved = ApprovedDestination(target);
+		approved = ApprovedDestination::Version(target);
 	} else if (errno != ENOENT) {
 		return errno;
 	}
 
-	StagedFile stage(destination, approved);
+	StagedFile stage(destination, confirmation ? *confirmation : approved);
 	if (!stage) return errno;
 	FDScope out(stage.Path().c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
 	if (!out.Valid()) return errno;
@@ -227,6 +226,9 @@ DWORD file::save_as(const wchar_t* file_name, const map<UINT64, BYTE>& upd_data,
 	const DWORD opened = replacement.open(StrMB2Wide(stage.Path()).c_str());
 	if (opened != ERROR_SUCCESS) return opened;
 	replacement._name = file_name;
+	struct stat current{};
+	if (fstat(source_fd, &current) != 0) return errno;
+	if (!SameFileVersion(source, current)) return ESTALE;
 	if (!stage.Publish()) return errno;
 
 	_name.swap(replacement._name);
@@ -284,10 +286,14 @@ DWORD file::set_position(const UINT64 offset) const
 }
 
 
-bool file::file_exist(const wchar_t* file_name)
+bool file::file_exist(const wchar_t* file_name, ApprovedDestination& approved)
 {
 	assert(file_name && *file_name);
-	return GetFileAttributes(file_name) != INVALID_FILE_ATTRIBUTES;
+	struct stat target{};
+	approved = {};
+	if (lstat(Wide2MB(file_name).c_str(), &target) != 0) return false;
+	approved = ApprovedDestination::Version(target);
+	return true;
 }
 
 

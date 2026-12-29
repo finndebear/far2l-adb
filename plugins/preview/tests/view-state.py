@@ -15,7 +15,16 @@ check('Preview mask reuse, selection storage, cache and disk orientation', r'''
 #include <vector>
 #include <mutex>
 #include <cstring>
-#include <utils.h>
+#include <FileVersion.h>
+#include <atomic>
+#include <thread>
+#include <fstream>
+#include <cmath>
+#include <unistd.h>
+using DecodeCancelFlag=std::atomic<bool>;
+bool DecodeCancelled(const DecodeCancelFlag* ptr){return ptr && *ptr;}
+int FileSizeString(off_t){return 1;}
+void StrWide2MB(int,std::string&){}
 ''' + masks + r'''
 struct Settings {
     std::string _image_masks=DEFAULT_IMAGE_MASKS;
@@ -32,7 +41,7 @@ void Settings::CompileMasks()''' + methods + r'''
 enum {M_ERR_DECODE,M_ERR_UNSUPPORTED,READY_ORIG};
 std::string Wide2MB(int) {return "error";}
 struct Image {
-    int w=80,h=40;
+    int w=80,h=40; char pixel=0;
     int Width() const {return w;} int Height() const {return h;}
     void Resize() {w=h=0;}
 };
@@ -42,8 +51,8 @@ struct DecoderFactory {
     static inline int calls=0;
     static DecoderFactory* FindDecoder(const std::string&){static DecoderFactory decoder;return &decoder;}
     bool SupportsDecodeScaling(const std::string&){return true;}
-    bool Decode(const std::string&,Image& image,ImageDecodeInfo& out,int,void*){
-        ++calls; image={}; out=info;return true;
+    bool Decode(const std::string& path,Image& image,ImageDecodeInfo& out,int,const DecodeCancelFlag*){
+        ++calls; image={}; std::ifstream(path).get(image.pixel); out=info;return true;
     }
 };
 struct ImageView {
@@ -51,13 +60,23 @@ struct ImageView {
     size_t _initial_file,_cur_file;
     struct {struct {int X=0,Y=0;} PixPerCell;} _wgi;
     struct {int X=0,Y=0;} _size;
-    struct PrefetchedImage {bool valid=false;std::string file="test";int max_pixel_size=80;
+    struct PrefetchedImage {struct stat version{};bool valid=false;std::string file="test";int max_pixel_size=80;
         Image image;ImageDecodeInfo info;} _prefetch_next,_prefetch_prev;
     std::mutex _prefetch_mtx;
     std::string _render_file="test",_err_str;
     Image _orig_image,_scaled_image,_base_image,_ready_image,_tmp_image;
     ImageDecodeInfo _decode_info;
-    void* _cancel=nullptr;
+    const DecodeCancelFlag* _cancel=nullptr;
+    struct stat _render_stat{};
+    std::thread _prefetch_thread,_fullres_thread;
+    DecodeCancelFlag _prefetch_cancel{false},_fullres_cancel{false},_fullres_ready{false},_fullres_done{false};
+    Image _fullres_img; ImageDecodeInfo _fullres_info; std::string _fullres_file,_file_size_str;
+    bool IterateFile(bool); void CancelAndJoinFullRes(); void CancelPrefetch(); void StartPrefetch();
+    void RequestResolution(int);
+    bool ApplyPendingFullRes(); bool ReadImage(); bool PrepareImage(); bool Iterate(bool);
+    void JustReset(){} const auto& CurFile() const {return _all_files[_cur_file].first;}
+    void FinishPrefetch(){if(_prefetch_thread.joinable())_prefetch_thread.join();}
+    bool render=true;
     int _decoded_max_size,_original_width,_original_height,_ready_mode,_rotate=2,_rotated=1;
     double _scale=3,_scaled_image_scale=3,_decoded_scale,_fine_rotate=13,_scale_fit,_scale_max,_scale_min;
     bool _force_send=false,_has_full_resolution,_base_dirty,_fine_dirty,_is_identity_scale;
@@ -69,15 +88,17 @@ struct ImageView {
     void SetupInitialScale(int,int);
     void RotateFine(int);
     std::string notice;
-    bool RenderImage(){ _err_str="Image too large";return false; }
+    bool RenderImage(){ if(!render)_err_str="Image too large";return render; }
     void DenoteState(const char* stage=nullptr){notice=stage?stage:"";}
 };
 ''' + section(view,'ImageView::ImageView(', 'ImageView::~ImageView()') +
-section(view,'bool ImageView::ReadImageInternal(', 'void ImageView::CancelPrefetch()') +
+section(view,'bool ImageView::IterateFile(', 'void ImageView::ApplyEXIFOrientation(') +
+section(view,'bool ImageView::Iterate(', 'void ImageView::Scale(') +
 section(view,'void ImageView::ApplyEXIFOrientation(', 'bool ImageView::RefreshWGI()') +
 section(view,'void ImageView::RotateFine(', 'void ImageView::Shift(') +
 section(view,'void ImageView::SetupInitialScale(', 'bool ImageView::EnsureReadyAndScaled()') + r'''
-int main(){
+int main(int argc, char **argv){
+    assert(argc==2 && !chdir(argv[1]));
     g_settings.CompileMasks();
     assert(g_settings._compiled_masks.size()==24);
     for (int i=0;i<10000;++i) {
@@ -106,10 +127,32 @@ int main(){
             assert(v->_scale==(orient && i>=5?.5:1.));
         }
         assert(disk._rotate==cached._rotate);
+        cached.render=false;
         cached.RotateFine(46);
         assert(cached.notice=="Image too large" && cached._fine_rotate==0 && cached._rotate==disk._rotate);
         cached._prefetch_prev.valid=true; cached._prefetch_prev.info.sourceWidth=0;
         assert(!cached.ReadImageInternal(80) && !cached._err_str.empty());
     }
+
+    std::ofstream("a")<<'a'; std::ofstream("b")<<'b';
+    std::vector<std::pair<std::string,bool>> pair{{"a",false},{"b",false}};
+    ImageView v(0,pair);
+    v._wgi.PixPerCell={1,1}; v._size={80,80};
+    DecoderFactory::info={}; DecoderFactory::info.fullResolution=true;
+    DecoderFactory::calls=0;
+    assert(v.PrepareImage()); v.StartPrefetch(); v.FinishPrefetch();
+    for(bool forward : {true,true,false,false}) {
+        assert(v.Iterate(forward)); v.FinishPrefetch();
+        assert(v._orig_image.pixel==v.CurFile()[0] && DecoderFactory::calls==2);
+    }
+    std::ofstream("c")<<'c'; assert(!rename("c","b"));
+    assert(v.Iterate(true)); v.FinishPrefetch();
+    assert(v._orig_image.pixel=='c' && DecoderFactory::calls==3);
+    v.RequestResolution(0); v._fullres_thread.join();
+    std::ofstream("d")<<'d'; assert(!rename("d","b"));
+    assert(!v.ApplyPendingFullRes() && v._orig_image.pixel=='c');
+    assert(v.PrepareImage() && v._orig_image.pixel=='d');
+    v.RequestResolution(0); v._fullres_thread.join();
+    assert(v.ApplyPendingFullRes() && v._orig_image.pixel=='d');
 }
 ''')

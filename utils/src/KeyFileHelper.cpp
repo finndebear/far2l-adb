@@ -1,4 +1,5 @@
 #include "KeyFileHelper.h"
+#include "FileVersion.h"
 #include <fcntl.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -7,10 +8,8 @@
 #include <algorithm>
 #include <atomic>
 #include <stdexcept>
-#include <algorithm>
 
 #include <string.h>
-#include <stdlib.h>
 #include <os_call.hpp>
 
 #include "ScopeHelpers.h"
@@ -437,31 +436,31 @@ static inline mode_t MakeFileMode(struct stat &filestat)
 static bool LoadKeyFileContent(const std::string &filename, struct stat &filestat, std::string &content)
 {
 	for (size_t load_attempts = 0;; ++load_attempts) {
-		if (stat(filename.c_str(), &filestat) == -1) {
+		// Inspect the opened file, not a path that may change before open().
+		// O_NONBLOCK also keeps a misplaced FIFO from waiting for a writer.
+		FDScope fd(filename.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+		if (!fd.Valid()) {
+			if (errno != ENOENT)
+				fprintf(stderr, "%s: error=%d opening '%s'\n", __FUNCTION__, errno, filename.c_str());
 			return false;
 		}
 
-		FDScope fd(filename.c_str(), O_RDONLY | O_CLOEXEC);
-		if (!fd.Valid()) {
-			fprintf(stderr, "%s: error=%d opening '%s'\n", __FUNCTION__, errno, filename.c_str());
+		if (fstat(fd, &filestat) == -1)
+			return false;
+		if (!S_ISREG(filestat.st_mode)) {
+			errno = EINVAL;
 			return false;
 		}
 
 		content.resize(filestat.st_size);
+		const size_t read_size = ReadAll(fd, content.data(), content.size());
+		struct stat current{};
+		if (stat(filename.c_str(), &current) == -1)
+			return false;
 
-		if (filestat.st_size == 0) {
-			break;
-		}
-
-		ssize_t r = ReadAll(fd, &content[0], content.size());
-		if (r == (ssize_t)filestat.st_size) {
-			struct stat s2 {};
-			if (stat(filename.c_str(), &s2) == -1
-				|| (filestat.st_mtime == s2.st_mtime
-					&& filestat.st_ino == s2.st_ino
-					&& filestat.st_size == s2.st_size)) {
-				break;
-			}
+		// A short read of an unchanged file is an I/O failure, not a competing writer.
+		if (SameFileVersion(filestat, current)) {
+			return read_size == content.size();
 		}
 
 		if (load_attempts > 1000) {
@@ -473,8 +472,6 @@ static bool LoadKeyFileContent(const std::string &filename, struct stat &filesta
 		// usleep random time to effectively avoid long waits on mutual conflicts
 		usleep(10000 + 1000 * (rand() % 100));
 	}
-
-	return true;
 }
 
 template <class ValuesProviderT>
@@ -757,15 +754,20 @@ bool KeyFileHelper::Save(bool only_if_dirty)
 	if (only_if_dirty && !_dirty)
 		return true;
 
-	std::string tmp = _filename;
-	unsigned int  tmp_uniq = ++s_tmp_uniq;
-	tmp+= StrPrintf(".%u-%u", getpid(), tmp_uniq);
-	try {
-		FDScope fd(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, MakeFileMode(_filestat));
-		if (!fd.Valid()) {
-			throw std::runtime_error("create file failed");
-		}
+	std::string tmp;
+	FDScope fd;
+	for (unsigned int attempt = 0; attempt < 32; ++attempt) {
+		tmp = _filename + StrPrintf(".%u-%u", (unsigned int)getpid(), ++s_tmp_uniq);
+		fd = FDScope(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, MakeFileMode(_filestat)).Detach();
+		if (fd.Valid() || errno != EEXIST)
+			break;
+	}
+	if (!fd.Valid()) {
+		fprintf(stderr, "KeyFileHelper::Save: errno=%u creating '%s'\n", errno, tmp.c_str());
+		return false;
+	}
 
+	try {
 		std::string content;
 		KFEscaping esc;
 		auto flush = [&] {
@@ -794,14 +796,17 @@ bool KeyFileHelper::Save(bool only_if_dirty)
 		if (os_call_int(fsync, (int)fd) == -1) {
 			throw std::runtime_error("sync file failed");
 		}
+		if (close(fd.Detach()) == -1) {
+			throw std::runtime_error("close file failed");
+		}
 
 	} catch (std::exception &e) {
 		fprintf(stderr,
 			"KeyFileHelper::Save: exception '%s' errno=%u while saving '%s'\n",
 				e.what(), errno, tmp.c_str());
 
-		if (os_call_int(remove, tmp.c_str()) == -1) {
-			perror("remove");
+		if (os_call_int(unlink, tmp.c_str()) == -1) {
+			perror("unlink");
 		}
 		return false;
 	}
@@ -810,8 +815,8 @@ bool KeyFileHelper::Save(bool only_if_dirty)
 		fprintf(stderr,
 			"KeyFileHelper::Save: errno=%u while renaming '%s' -> '%s'\n",
 				errno, tmp.c_str(), _filename.c_str());
-		if (os_call_int(remove, tmp.c_str()) == -1) {
-			perror("remove");
+		if (os_call_int(unlink, tmp.c_str()) == -1) {
+			perror("unlink");
 		}
 		return false;
 	}

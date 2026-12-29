@@ -11,6 +11,7 @@
 #include <signal.h>
 #include <dirent.h>
 #include <utils.h>
+#include <FileVersion.h>
 #include <math.h>
 #include <mutex>
 #include "Image.h"
@@ -21,6 +22,7 @@ class ImageView
 	const DecodeCancelFlag *_cancel{nullptr};
 
 	std::string _render_file, _tmp_file, _file_size_str;
+	struct stat _render_stat{};
 	// The panel or quick-view worker owns the list for the entire view lifetime.
 	std::vector<std::pair<std::string, bool> > &_all_files;
 	size_t _initial_file{}, _cur_file{};
@@ -51,6 +53,7 @@ class ImageView
 	// Background prefetcher
 	struct PrefetchedImage {
 		std::string file;
+		struct stat version{};
 		Image image;
 		ImageDecodeInfo info;
 		int max_pixel_size{0};
@@ -77,7 +80,6 @@ class ImageView
 	Image _fullres_img;
 	ImageDecodeInfo _fullres_info;
 	std::string _fullres_file;
-	double _fullres_target_scale{-1};
 	std::thread _fullres_thread;
 	DecodeCancelFlag _fullres_cancel{false};
 	std::atomic<bool> _fullres_ready{false};
@@ -89,7 +91,7 @@ class ImageView
 	bool ReadImageInternal(int maxPixelSize);  // Internal: decode at specific size
 	bool ApplyDecodedImage(const ImageDecodeInfo& info, bool use_orientation);
 	void ApplyEXIFOrientation(int orientation);
-	void RequestResolution(double target_scale, int max_pixel_size);
+	void RequestResolution(int max_pixel_size);
 	void CancelAndJoinFullRes();                      // Cancel + join (blocks briefly)
 
 	bool RefreshWGI();

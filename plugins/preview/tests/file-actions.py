@@ -13,6 +13,8 @@ prefix = r'''
 #include "far2l/far2sdk/farplug-wide.h"
 #include "plugins/preview/src/lng.h"
 #include "plugins/preview/src/FileActions.h"
+#include <FileVersion.h>
+#include <set>
 #include <algorithm>
 #include <cassert>
 #include <cerrno>
@@ -42,6 +44,13 @@ std::string Wide2MB(const wchar_t *s){std::wstring w(s);return {w.begin(),w.end(
 std::string InMyTemp(const char *p){return temporary_directory+"/"+p;}
 bool ReadWholeFile(const char *p,std::string &s,size_t){std::ifstream f(p);s.assign(std::istreambuf_iterator<char>(f),{});return bool(f);}
 bool cancel=false,readonly_cancel=false,use_trash=true,input_ok=true;
+enum Race { None, BeforeDelete, BeforeReadonlyDelete, BeforeRename };
+Race race=None;
+void ReplaceSelected(){
+ const auto target=temporary_directory+"/race.png";
+ std::filesystem::rename(target,target+".old");
+ std::ofstream(target)<<"another file";
+}
 int executions=0,errors=0;std::wstring input,last_confirmation;
 void write(const std::string &path,const std::string &data="image"){std::ofstream(path)<<data;}
 #ifdef __APPLE__
@@ -94,11 +103,14 @@ main = r'''
 void TestFileActions(const char *directory){
  temporary_directory=directory;
  g_far.InputBox=[](const wchar_t*,const wchar_t*,const wchar_t*,const wchar_t*,wchar_t *out,int size,const wchar_t*,DWORD)->int{
+  if(race==BeforeRename)ReplaceSelected();
   if(!input_ok)return 0;assert(input.size()+1<size);std::copy(input.begin(),input.end(),out);out[input.size()]=0;return 1;
  };
  g_far.Message=[](INT_PTR,DWORD,const wchar_t*,const wchar_t *const *items,int,int buttons)->intptr_t{
   if(buttons==1){++errors;return 0;}
   last_confirmation=items[1];
+  if ((race==BeforeDelete && last_confirmation==L"Delete permanently?") ||
+      (race==BeforeReadonlyDelete && last_confirmation==L"Read-only?")) ReplaceSelected();
   if(last_confirmation==L"Read-only?"&&readonly_cancel)return 1;
   return cancel?1:0;
  };
@@ -172,6 +184,28 @@ mv -- "$1" "$FARHOME/trashed/$(basename "$1")"
  const std::string symlink_path=temporary_directory+"/link.png";assert(symlink(file.c_str(),symlink_path.c_str())==0);
  PreviewDeleteFiles({symlink_path},true);
  assert(lstat(symlink_path.c_str(),&link_info)!=0&&std::filesystem::exists(file));
+ const auto first=temporary_directory+"/first.png";
+ const auto second=temporary_directory+"/second.png";
+ write(first);std::filesystem::create_hard_link(first,second);
+ PreviewDeleteFiles({first,second},true);
+ assert(!std::filesystem::exists(first)&&!std::filesystem::exists(second));
+ const auto raced=temporary_directory+"/race.png";
+ for(auto action:{BeforeDelete,BeforeReadonlyDelete,BeforeRename}){
+  race=action; write(raced);
+  if(race==BeforeReadonlyDelete)assert(chmod(raced.c_str(),0444)==0);
+  int before=errors;
+  if(race==BeforeRename){
+   input=L"unexpected.png";renamed.clear();
+   PreviewRenameFile(temporary_directory,"race.png",renamed);
+   assert(renamed.empty());
+  } else PreviewDeleteFiles({raced},true);
+  std::string text;
+  ReadWholeFile(raced.c_str(),text,64);
+  assert(text=="another file" && errors==before+1);
+  std::filesystem::remove(raced+".old");
+  std::filesystem::remove(raced);
+ }
+ race=None;
  const std::string folder=temporary_directory+"/folder";std::filesystem::create_directory(folder);
  int previous_errors=errors;PreviewDeleteFiles({folder},true);
  assert(std::filesystem::is_directory(folder)&&errors==previous_errors+1);
@@ -196,7 +230,7 @@ if sys.platform == 'darwin':
         subprocess.run([
             os.environ.get('CXX', 'clang++'), '-std=c++17', '-g', '-O1',
             '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
-            '-I' + str(ROOT), '-I' + str(ROOT / 'WinPort'), str(test), str(fake),
+            '-I' + str(ROOT), '-I' + str(ROOT / 'WinPort'), '-I' + str(ROOT / 'utils/include'), str(test), str(fake),
             str(ROOT / 'plugins/preview/src/FileActions_mac.mm'),
             '-framework', 'Foundation', '-o', str(executable),
         ], check=True)

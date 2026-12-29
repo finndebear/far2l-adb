@@ -45,6 +45,10 @@ jobs:
       run: |
         cmake --build _build --config $BUILD_TYPE
 
+    - name: Check release binary
+      working-directory: _build
+      run: ctest --no-tests=error --output-on-failure -C $BUILD_TYPE
+
     - name: File Tree
       shell: bash
       run: tree _build
@@ -54,10 +58,3 @@ jobs:
       with:
         name: far2l-release${{ matrix.dependencies }}
         path: _build/install
-
-    - name: Test
-      working-directory: _build
-      shell: bash
-      # Execute tests defined by the CMake configuration.  
-      # See https://cmake.org/cmake/help/latest/manual/ctest.1.html for more detail
-      run: ctest -C $BUILD_TYPE

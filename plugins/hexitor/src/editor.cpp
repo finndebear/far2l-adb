@@ -376,18 +376,20 @@ void editor::save_as()
 		nullptr, _file.name(), new_file_name, ARRAYSIZE(new_file_name), nullptr, FIB_EXPANDENV | FIB_BUTTONS | FIB_EDITPATH))
 		return;
 
-	if (file::file_exist(new_file_name)) {
-		const wchar_t* msg[] = {
-			I18N(ps_sav_title), I18N(ps_sav_file), new_file_name, I18N(ps_sav_alrexist), I18N(ps_sav_overwrq)
-		};
-		if (msg_box(FMSG_WARNING | FMSG_MB_YESNO, msg) != 0)
-			return;
-	}
+	for (;;) {
+		ApprovedDestination approved;
+		if (file::file_exist(new_file_name, approved)) {
+			const wchar_t* msg[] = {
+				I18N(ps_sav_title), I18N(ps_sav_file), new_file_name, I18N(ps_sav_alrexist), I18N(ps_sav_overwrq)
+			};
+			if (msg_box(FMSG_WARNING | FMSG_MB_YESNO, msg) != 0)
+				return;
+		}
 
-	progress progress_wnd(I18N(ps_sav_title), 0, _file.size());
-
-	DWORD save_status;
-	while ((save_status = _file.save_as(new_file_name, _upd_data, &editor::copy_progress_routine, &progress_wnd)) != ERROR_SUCCESS) {
+		progress progress_wnd(I18N(ps_sav_title), 0, _file.size());
+		const DWORD save_status = _file.save_as(new_file_name, _upd_data,
+				&editor::copy_progress_routine, &progress_wnd, &approved);
+		if (save_status == ERROR_SUCCESS) break;
 		if (save_status == ERROR_CANCELLED)
 			return;
 		SetLastError(save_status);

@@ -95,6 +95,9 @@ using UINT64=uint64_t;using DWORD=unsigned;using BYTE=unsigned char;
 enum {INVALID_HANDLE_VALUE=-1,ERROR_SUCCESS=0,NO_ERROR=0,ERROR_WRITE_FAULT=5,ERROR_CANCELLED=6,
       FMSG_WARNING=8,FMSG_MB_YESNO=16,FMSG_ERRORTYPE=32,FMSG_MB_RETRYCANCEL=64};
 int attempts=0, failure=0, seeks=0, calls=0, last=0;
+struct ApprovedDestination {int version=0;};
+static int version = 0, approvals = 0;
+static bool denyRetryReplacement = false;
 vector<BYTE> bytes;
 int GetLastError(){return 42;}
 void SetLastError(int err){last=err;}
@@ -108,16 +111,23 @@ struct file{
     int _handle=0;bool _rw_mode=true;
     DWORD set_position(UINT64){++seeks;return 0;}
     DWORD save(const map<UINT64,BYTE>&);
-    static bool file_exist(const wchar_t*){return true;}
+    static bool file_exist(const wchar_t*, ApprovedDestination& observed){
+        observed.version=++version;
+        return true;
+    }
     const wchar_t* name(){return L"old";}
     int size(){return 2;}
-    int save_as(const wchar_t*,int,void(*)(),void*){return ++attempts==1 ? failure:0;}
+    int save_as(const wchar_t*,int,void(*)(),void*,const ApprovedDestination *approved){
+        assert(approved && approved->version==version && approvals==attempts+1);
+        return ++attempts==1 ? failure:0;
+    }
 };
 #define I18N(x) L"x"
 int dialogs=0;
 int msg_box(int flags,const wchar_t** msg){
     assert(wstring(msg[2])==L"new");++dialogs;
     if(flags&FMSG_ERRORTYPE)assert(last==failure);
+    else if (++approvals==2 && denyRetryReplacement) return 1;
     return 0;
 }
 struct progress{progress(const wchar_t*,int,int){}};
@@ -125,14 +135,17 @@ struct editor{static void copy_progress_routine(){}};
 ''' + section('plugins/hexitor/src/file.cpp','DWORD file::save(', 'DWORD file::save_as(') + r'''
 void dialog(){
     const wchar_t* new_file_name=L"new";file _file;int _upd_data=0;
-''' + section('plugins/hexitor/src/editor.cpp','if (file::file_exist(new_file_name))', '_upd_data.clear();') + r'''
+''' + section('plugins/hexitor/src/editor.cpp','void editor::save_as()', '_upd_data.clear();').split('return;',1)[1] + r'''
 }
 int main(){
     map<UINT64,BYTE> changes={{0,1},{1,2},{2,3},{3,4},{4,5},{5,6},{11,7}};
     file f;assert(!f.save(changes) && calls==3 && seeks==2 && bytes==vector<BYTE>({1,2,3,4,5,6,7}));
     failure=1;calls=0;assert(f.save(changes)==ERROR_WRITE_FAULT);
     failure=2;calls=0;assert(f.save(changes)==42);
-    failure=42;dialog();assert(dialogs==2 && attempts==2);
-    failure=ERROR_CANCELLED;attempts=dialogs=0;dialog();assert(dialogs==1 && attempts==1);
+    failure=42;dialog();assert(dialogs==3 && approvals==2 && attempts==2);
+    denyRetryReplacement=true;attempts=dialogs=approvals=0;
+    dialog();assert(dialogs==3 && approvals==2 && attempts==1);
+    failure=ERROR_CANCELLED;attempts=dialogs=approvals=0;
+    dialog();assert(dialogs==1 && approvals==1 && attempts==1);
 }
 ''')

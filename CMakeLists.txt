@@ -208,9 +208,13 @@ endif()
 
 include_directories(utils/include)
 
+enable_testing()
 add_subdirectory (WinPort)
 add_subdirectory (utils)
 add_subdirectory (far2l)
+# Check release binaries without compiling the interactive test controller into artifacts.
+add_test(NAME far2l_version COMMAND far2l --version)
+set_tests_properties(far2l_version PROPERTIES PASS_REGULAR_EXPRESSION "FAR2L Version: [0-9]")
 add_subdirectory (themes)
 
 if (NOT ${USEWX})
@@ -290,15 +294,14 @@ endif()
 
 ##############################
 # plugins directives
+include(cmake/RemovePlugin.cmake)
 
 if (NOT DEFINED ALIGN OR ALIGN)
     message(STATUS "ALIGN plugin enabled")
     add_subdirectory (plugins/align)
 else()
     message(STATUS "${ColorRed}ALIGN plugin disabled due to ALIGN=${ALIGN}${ColorNormal}")
-    install(CODE "
-        execute_process(COMMAND ${CMAKE_COMMAND} -E rm -f ${CMAKE_INSTALL_PREFIX}/lib/far2l/Plugins/align/plug/align.far-plug-wide)
-        " COMPONENT system)
+    remove_disabled_plugin(align wide)
 endif()
 
 if (NOT DEFINED AUTOWRAP OR AUTOWRAP)
@@ -306,9 +309,7 @@ if (NOT DEFINED AUTOWRAP OR AUTOWRAP)
     add_subdirectory (plugins/autowrap)
 else()
     message(STATUS "${ColorRed}AUTOWRAP plugin disabled due to AUTOWRAP=${AUTOWRAP}${ColorNormal}")
-    install(CODE "
-        execute_process(COMMAND ${CMAKE_COMMAND} -E rm -f ${CMAKE_INSTALL_PREFIX}/lib/far2l/Plugins/autowrap/plug/autowrap.far-plug-wide)
-        " COMPONENT system)
+    remove_disabled_plugin(autowrap wide)
 endif()
 
 if (NOT DEFINED TRUNCATE OR TRUNCATE)
@@ -316,9 +317,7 @@ if (NOT DEFINED TRUNCATE OR TRUNCATE)
     add_subdirectory (plugins/truncate)
 else()
     message(STATUS "${ColorRed}TRUNCATE plugin disabled due to TRUNCATE=${TRUNCATE}${ColorNormal}")
-    install(CODE "
-        execute_process(COMMAND ${CMAKE_COMMAND} -E rm -f ${CMAKE_INSTALL_PREFIX}/lib/far2l/Plugins/truncate/plug/truncate.far-plug-wide)
-        " COMPONENT system)
+    remove_disabled_plugin(truncate wide)
 endif()
 
 if (NOT DEFINED CALC OR CALC)
@@ -326,9 +325,7 @@ if (NOT DEFINED CALC OR CALC)
     add_subdirectory (plugins/calc)
 else()
     message(STATUS "${ColorRed}CALC plugin disabled due to CALC=${CALC}${ColorNormal}")
-    install(CODE "
-        execute_process(COMMAND ${CMAKE_COMMAND} -E rm -f ${CMAKE_INSTALL_PREFIX}/lib/far2l/Plugins/calc/plug/calc.far-plug-wide)
-        " COMPONENT system)
+    remove_disabled_plugin(calc wide)
 endif()
 
 if (NOT DEFINED COLORER OR COLORER)
@@ -336,9 +333,7 @@ if (NOT DEFINED COLORER OR COLORER)
     add_subdirectory (plugins/colorer)
 else()
     message(STATUS "${ColorRed}COLORER plugin disabled due to COLORER=${COLORER}${ColorNormal}")
-    install(CODE "
-        execute_process(COMMAND ${CMAKE_COMMAND} -E rm -f ${CMAKE_INSTALL_PREFIX}/lib/far2l/Plugins/colorer/plug/colorer.far-plug-wide)
-        " COMPONENT system)
+    remove_disabled_plugin(colorer wide)
 endif()
 
 if (NOT DEFINED COMPARE OR COMPARE)
@@ -346,9 +341,7 @@ if (NOT DEFINED COMPARE OR COMPARE)
     add_subdirectory (plugins/compare)
 else()
     message(STATUS "${ColorRed}COMPARE plugin disabled due to COMPARE=${COMPARE}${ColorNormal}")
-    install(CODE "
-        execute_process(COMMAND ${CMAKE_COMMAND} -E rm -f ${CMAKE_INSTALL_PREFIX}/lib/far2l/Plugins/compare/plug/compare.far-plug-wide)
-        " COMPONENT system)
+    remove_disabled_plugin(compare wide)
 endif()
 
 if (NOT DEFINED DRAWLINE OR DRAWLINE)
@@ -356,9 +349,7 @@ if (NOT DEFINED DRAWLINE OR DRAWLINE)
     add_subdirectory (plugins/drawline)
 else()
     message(STATUS "${ColorRed}DRAWLINE plugin disabled due to DRAWLINE=${DRAWLINE}${ColorNormal}")
-    install(CODE "
-        execute_process(COMMAND ${CMAKE_COMMAND} -E rm -f ${CMAKE_INSTALL_PREFIX}/lib/far2l/Plugins/drawline/plug/drawline.far-plug-wide)
-        " COMPONENT system)
+    remove_disabled_plugin(drawline wide)
 endif()
 
 if (NOT DEFINED EDITCASE OR EDITCASE)
@@ -366,9 +357,7 @@ if (NOT DEFINED EDITCASE OR EDITCASE)
     add_subdirectory (plugins/editcase)
 else()
     message(STATUS "${ColorRed}EDITCASE plugin disabled due to EDITCASE=${EDITCASE}${ColorNormal}")
-    install(CODE "
-        execute_process(COMMAND ${CMAKE_COMMAND} -E rm -f ${CMAKE_INSTALL_PREFIX}/lib/far2l/Plugins/editcase/plug/editcase.far-plug-wide)
-        " COMPONENT system)
+    remove_disabled_plugin(editcase wide)
 endif()
 
 if (NOT DEFINED GITGUTTER OR GITGUTTER)
@@ -376,9 +365,7 @@ if (NOT DEFINED GITGUTTER OR GITGUTTER)
     add_subdirectory (plugins/gitgutter)
 else()
     message(STATUS "${ColorRed}GITGUTTER plugin disabled due to GITGUTTER=${GITGUTTER}${ColorNormal}")
-    install(CODE "
-        execute_process(COMMAND ${CMAKE_COMMAND} -E rm -f ${CMAKE_INSTALL_PREFIX}/lib/far2l/Plugins/gitgutter/plug/gitgutter.far-plug-wide)
-        " COMPONENT system)
+    remove_disabled_plugin(gitgutter wide)
 endif()
 
 if (NOT DEFINED EDITORCOMP OR EDITORCOMP)
@@ -386,18 +373,14 @@ if (NOT DEFINED EDITORCOMP OR EDITORCOMP)
     add_subdirectory (plugins/editorcomp)
 else()
     message(STATUS "${ColorRed}EDITORCOMP plugin disabled due to EDITORCOMP=${EDITORCOMP}${ColorNormal}")
-    install(CODE "
-        execute_process(COMMAND ${CMAKE_COMMAND} -E rm -f ${CMAKE_INSTALL_PREFIX}/lib/far2l/Plugins/editorcomp/plug/editorcomp.far-plug-wide)
-        " COMPONENT system)
+    remove_disabled_plugin(editorcomp wide)
 endif()
 
 if (DEFINED FARFTP AND FARFTP)
     message(STATUS "FARFTP plugin enabled (obsolete)")
     add_subdirectory (plugins/farftp)
 else()
-    install(CODE "
-        execute_process(COMMAND ${CMAKE_COMMAND} -E rm -f ${CMAKE_INSTALL_PREFIX}/lib/far2l/Plugins/farftp/plug/farftp.far-plug-mb)
-        " COMPONENT system)
+    remove_disabled_plugin(farftp mb)
 endif()
 
 if (NOT DEFINED FILECASE OR FILECASE)
@@ -405,9 +388,7 @@ if (NOT DEFINED FILECASE OR FILECASE)
     add_subdirectory (plugins/filecase)
 else()
     message(STATUS "${ColorRed}FILECASE plugin disabled due to FILECASE=${FILECASE}${ColorNormal}")
-    install(CODE "
-        execute_process(COMMAND ${CMAKE_COMMAND} -E rm -f ${CMAKE_INSTALL_PREFIX}/lib/far2l/Plugins/filecase/plug/filecase.far-plug-wide)
-        " COMPONENT system)
+    remove_disabled_plugin(filecase wide)
 endif()
 
 if (NOT DEFINED INCSRCH OR INCSRCH)
@@ -415,9 +396,7 @@ if (NOT DEFINED INCSRCH OR INCSRCH)
     add_subdirectory (plugins/incsrch)
 else()
     message(STATUS "${ColorRed}Building without <INCSRCH> plugin due to INCSRCH=${INCSRCH}${ColorNormal}")
-    install(CODE "
-        execute_process(COMMAND ${CMAKE_COMMAND} -E rm -f ${CMAKE_INSTALL_PREFIX}/lib/far2l/Plugins/incsrch/plug/incsrch.far-plug-wide)
-        " COMPONENT system)
+    remove_disabled_plugin(incsrch wide)
 endif()
 
 if (NOT DEFINED INSIDE OR INSIDE)
@@ -425,9 +404,7 @@ if (NOT DEFINED INSIDE OR INSIDE)
     add_subdirectory (plugins/inside)
 else()
     message(STATUS "${ColorRed}INSIDE plugin disabled due to INSIDE=${INSIDE}${ColorNormal}")
-    install(CODE "
-        execute_process(COMMAND ${CMAKE_COMMAND} -E rm -f ${CMAKE_INSTALL_PREFIX}/lib/far2l/Plugins/inside/plug/inside.far-plug-mb)
-        " COMPONENT system)
+    remove_disabled_plugin(inside mb)
 endif()
 
 if (NOT DEFINED JUMPWORD OR JUMPWORD)
@@ -435,9 +412,7 @@ if (NOT DEFINED JUMPWORD OR JUMPWORD)
     add_subdirectory (plugins/jumpword)
 else()
     message(STATUS "${ColorRed}JUMPWORD plugin disabled due to JUMPWORD=${JUMPWORD}${ColorNormal}")
-    install(CODE "
-        execute_process(COMMAND ${CMAKE_COMMAND} -E rm -f ${CMAKE_INSTALL_PREFIX}/lib/far2l/Plugins/jumpword/plug/jumpword.far-plug-wide)
-        " COMPONENT system)
+    remove_disabled_plugin(jumpword wide)
 endif()
 
 if (NOT DEFINED ARCLITE OR ARCLITE)
@@ -445,9 +420,7 @@ if (NOT DEFINED ARCLITE OR ARCLITE)
     add_subdirectory (plugins/arclite)
 else()
     message(STATUS "${ColorRed}ARCLITE plugin disabled due to ARCLITE=${ARCLITE}${ColorNormal}")
-    install(CODE "
-        execute_process(COMMAND ${CMAKE_COMMAND} -E rm -f ${CMAKE_INSTALL_PREFIX}/lib/far2l/Plugins/arclite/plug/arclite.far-plug-wide)
-        " COMPONENT system)
+    remove_disabled_plugin(arclite wide)
 endif()
 
 if (NOT DEFINED MULTIARC OR MULTIARC)
@@ -483,9 +456,7 @@ if (NOT DEFINED MULTIARC OR MULTIARC)
     add_subdirectory (plugins/multiarc)
 else()
     message(STATUS "${ColorRed}MULTIARC plugin disabled due to MULTIARC=${MULTIARC}${ColorNormal}")
-    install(CODE "
-        execute_process(COMMAND ${CMAKE_COMMAND} -E rm -f ${CMAKE_INSTALL_PREFIX}/lib/far2l/Plugins/multiarc/plug/multiarc.far-plug-mb)
-        " COMPONENT system)
+    remove_disabled_plugin(multiarc mb)
 endif()
 
 if (NOT DEFINED NETROCKS OR NETROCKS)
@@ -528,9 +499,7 @@ if (NOT DEFINED NETROCKS OR NETROCKS)
     add_subdirectory (plugins/NetRocks)
 else()
     message(STATUS "${ColorRed}NETROCKS plugin disabled due to NETROCKS=${NETROCKS}${ColorNormal}")
-    install(CODE "
-        execute_process(COMMAND ${CMAKE_COMMAND} -E rm -f ${CMAKE_INSTALL_PREFIX}/lib/far2l/Plugins/NetRocks/plug/NetRocks.far-plug-wide)
-        " COMPONENT system)
+    remove_disabled_plugin(NetRocks wide)
 endif()
 
 if (DEFINED PYTHON AND PYTHON)
@@ -543,9 +512,7 @@ if (DEFINED PYTHON AND PYTHON)
         PATTERN "*")
 else()
     message(STATUS "${ColorRed}PYTHON plugin disabled, use -DPYTHON=yes if you need it${ColorNormal}")
-    install(CODE "
-        execute_process(COMMAND rm -f ${CMAKE_INSTALL_PREFIX}/lib/far2l/Plugins/python/plug/python.far-plug-wide)
-        " COMPONENT system)
+    remove_disabled_plugin(python wide)
 endif()
 
 if (NOT DEFINED SIMPLEINDENT OR SIMPLEINDENT)
@@ -553,9 +520,7 @@ if (NOT DEFINED SIMPLEINDENT OR SIMPLEINDENT)
     add_subdirectory (plugins/SimpleIndent)
 else()
     message(STATUS "${ColorRed}SIMPLEINDENT plugin disabled due to SIMPLEINDENT=${SIMPLEINDENT}${ColorNormal}")
-    install(CODE "
-        execute_process(COMMAND rm -f ${CMAKE_INSTALL_PREFIX}/lib/far2l/Plugins/SimpleIndent/plug/SimpleIndent.far-plug-wide)
-        " COMPONENT system)
+    remove_disabled_plugin(SimpleIndent wide)
 endif()
 
 if (NOT DEFINED TMPPANEL OR TMPPANEL)
@@ -563,9 +528,7 @@ if (NOT DEFINED TMPPANEL OR TMPPANEL)
     add_subdirectory (plugins/tmppanel)
 else()
     message(STATUS "${ColorRed}TMPPANEL plugin disabled due to TMPPANEL=${TMPPANEL}${ColorNormal}")
-    install(CODE "
-        execute_process(COMMAND rm -f ${CMAKE_INSTALL_PREFIX}/lib/far2l/Plugins/tmppanel/plug/tmppanel.far-plug-wide)
-        " COMPONENT system)
+    remove_disabled_plugin(tmppanel wide)
 endif()
 
 if (NOT DEFINED HEXITOR OR HEXITOR)
@@ -573,9 +536,7 @@ if (NOT DEFINED HEXITOR OR HEXITOR)
     add_subdirectory (plugins/hexitor)
 else()
     message(STATUS "${ColorRed}HEXITOR plugin disabled due to HEXITOR=${HEXITOR}${ColorNormal}")
-    install(CODE "
-        execute_process(COMMAND ${CMAKE_COMMAND} -E rm -f ${CMAKE_INSTALL_PREFIX}/lib/far2l/Plugins/hexitor/plug/hexitor.far-plug-wide)
-        " COMPONENT system)
+    remove_disabled_plugin(hexitor wide)
 endif()
 
 if (NOT DEFINED OPENWITH OR OPENWITH)
@@ -583,9 +544,7 @@ if (NOT DEFINED OPENWITH OR OPENWITH)
     add_subdirectory (plugins/OpenWith)
 else()
     message(STATUS "${ColorRed}OPENWITH plugin disabled due to OPENWITH=${OPENWITH}${ColorNormal}")
-    install(CODE "
-        execute_process(COMMAND rm -f ${CMAKE_INSTALL_PREFIX}/lib/far2l/Plugins/OpenWith/plug/OpenWith.far-plug-wide)
-        " COMPONENT system)
+    remove_disabled_plugin(OpenWith wide)
 endif()
 
 if (NOT DEFINED TRANSFORMER OR TRANSFORMER)
@@ -593,9 +552,7 @@ if (NOT DEFINED TRANSFORMER OR TRANSFORMER)
     add_subdirectory (plugins/transformer)
 else()
     message(STATUS "${ColorRed}TRANSFORMER plugin disabled due to TRANSFORMER=${TRANSFORMER}${ColorNormal}")
-    install(CODE "
-        execute_process(COMMAND ${CMAKE_COMMAND} -E rm -f ${CMAKE_INSTALL_PREFIX}/lib/far2l/Plugins/transformer/plug/transformer.far-plug-wide)
-        " COMPONENT system)
+    remove_disabled_plugin(transformer wide)
 endif()
 
 if (NOT DEFINED IMAGEVIEWER OR IMAGEVIEWER)
@@ -603,9 +560,7 @@ if (NOT DEFINED IMAGEVIEWER OR IMAGEVIEWER)
     add_subdirectory (plugins/ImageViewer)
 else()
     message(STATUS "${ColorRed}IMAGEVIEWER plugin disabled due to IMAGEVIEWER=${IMAGEVIEWER}${ColorNormal}")
-    install(CODE "
-        execute_process(COMMAND ${CMAKE_COMMAND} -E rm -f ${CMAKE_INSTALL_PREFIX}/lib/far2l/Plugins/ImageViewer/ImageViewer.far-plug-wide)
-        " COMPONENT system)
+    remove_disabled_plugin(ImageViewer wide)
 endif()
 
 if (NOT DEFINED EDSORT OR EDSORT)
@@ -613,9 +568,7 @@ if (NOT DEFINED EDSORT OR EDSORT)
     add_subdirectory (plugins/edsort)
 else()
     message(STATUS "${ColorRed}EDSORT plugin disabled due to EDSORT=${EDSORT}${ColorNormal}")
-    install(CODE "
-        execute_process(COMMAND ${CMAKE_COMMAND} -E rm -f ${CMAKE_INSTALL_PREFIX}/lib/far2l/Plugins/edsort/plug/edsort.far-plug-wide)
-        " COMPONENT system)
+    remove_disabled_plugin(edsort wide)
 endif()
 
 if (NOT DEFINED MEMO OR MEMO)
@@ -623,9 +576,7 @@ if (NOT DEFINED MEMO OR MEMO)
     add_subdirectory (plugins/memo)
 else()
     message(STATUS "${ColorRed}MEMO plugin disabled due to MEMO=${MEMO}${ColorNormal}")
-    install(CODE "
-        execute_process(COMMAND ${CMAKE_COMMAND} -E rm -f ${CMAKE_INSTALL_PREFIX}/lib/far2l/Plugins/memo/plug/memo.far-plug-wide)
-        " COMPONENT system)
+    remove_disabled_plugin(memo wide)
 endif()
 
 if (NOT DEFINED ADB OR ADB)
@@ -633,9 +584,7 @@ if (NOT DEFINED ADB OR ADB)
     add_subdirectory (plugins/adb)
 else()
     message(STATUS "${ColorRed}ADB plugin disabled due to ADB=${ADB}${ColorNormal}")
-    install(CODE "
-        execute_process(COMMAND rm -f ${CMAKE_INSTALL_PREFIX}/lib/far2l/Plugins/adb/plug/adb.far-plug-wide)
-        " COMPONENT system)
+    remove_disabled_plugin(adb wide)
 endif()
 
 if (NOT DEFINED MTP OR MTP)
@@ -703,9 +652,7 @@ if (NOT DEFINED MTP OR MTP)
     endif()
 else()
     message(STATUS "${ColorRed}MTP plugin disabled due to MTP=${MTP}${ColorNormal}")
-    install(CODE "
-        execute_process(COMMAND rm -f ${CMAKE_INSTALL_PREFIX}/lib/far2l/Plugins/mtp/plug/mtp.far-plug-wide)
-        " COMPONENT system)
+    remove_disabled_plugin(mtp wide)
 endif()
 
 if (NOT DEFINED PREVIEW OR PREVIEW)
@@ -713,9 +660,7 @@ if (NOT DEFINED PREVIEW OR PREVIEW)
     add_subdirectory (plugins/preview)
 else()
     message(STATUS "${ColorRed}PREVIEW plugin disabled due to PREVIEW=${PREVIEW}${ColorNormal}")
-    install(CODE "
-        execute_process(COMMAND rm -f ${CMAKE_INSTALL_PREFIX}/lib/far2l/Plugins/preview/plug/preview.far-plug-wide)
-        " COMPONENT system)
+    remove_disabled_plugin(preview wide)
 endif()
 ##############################
 # common install directives
@@ -767,6 +712,4 @@ execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink far2l ${PROJECT_BINAR
 install(FILES "${PROJECT_BINARY_DIR}/far2l/far2l_askpass" DESTINATION "lib/far2l" COMPONENT system)
 install(FILES "${PROJECT_BINARY_DIR}/far2l/far2l_sudoapp" DESTINATION "lib/far2l" COMPONENT system)
 install(FILES "${PROJECT_BINARY_DIR}/far2l/far2ledit" DESTINATION "bin" COMPONENT base)
-install(CODE "
-    execute_process(COMMAND ${CMAKE_COMMAND} -E remove -f \"\${CMAKE_INSTALL_PREFIX}/lib/far2l/Plugins/objinfo/plug/objinfo.far-plug-mb\")
-    " COMPONENT system)
+remove_disabled_plugin(objinfo mb)

@@ -412,9 +412,6 @@ bool ImageViewAtFull::ShowExifInfo()
 	if (!exiftool.Run(CurFile(), CurFileSizeStr(), "exiftool", "Reading EXIF metadata...")) {
 		return false;
 	}
-	if (exiftool.ExecError() != 0) {
-		return false;
-	}
 
 	const std::wstring exiftool_output = StrMB2Wide(exiftool.FetchStdout());
 	if (exiftool_output.empty()) {
@@ -457,9 +454,6 @@ void ImageViewAtFull::ShowGpsInfo()
 	exiftool.AddArguments("exiftool", "-n", "-T", "-GPSLatitude", "-GPSLongitude", "--", CurFile());
 
 	if (!exiftool.Run(CurFile(), CurFileSizeStr(), "exiftool", "Reading GPS metadata...")) {
-		return;
-	}
-	if (exiftool.ExecError() != 0) {
 		return;
 	}
 

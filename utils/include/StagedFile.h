@@ -21,6 +21,9 @@ struct ApprovedDestination
 	ApprovedDestination() = default;
 	explicit ApprovedDestination(const struct stat &s) : device(s.st_dev), inode(s.st_ino), exists(true) {}
 	static ApprovedDestination Version(const struct stat &s, bool preserve_permissions = false);
+	// For legacy writers that follow links to regular files. Resolves an
+	// existing link in path and records the writable target for publication.
+	bool CaptureRegularFile(std::string &path, struct stat &target);
 	bool Matches(const std::string &path) const;
 	bool MatchesAfterRename(const std::string &path) const;
 };

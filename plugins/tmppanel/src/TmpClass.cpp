@@ -6,6 +6,13 @@ Temporary panel plugin class implementation
 */
 
 #include "TmpPanel.hpp"
+#include <ScopeHelpers.h>
+#include <StagedFile.h>
+#include <WideMB.h>
+#include <climits>
+#include <fcntl.h>
+#include <unistd.h>
+#include <vector>
 
 TmpPanel::TmpPanel(const wchar_t* pHostFile)
 {
@@ -149,32 +156,42 @@ int TmpPanel::PutDirectoryContents(const wchar_t *Path)
 		Opt.SelectedCopyContents = !Info.Message(Info.ModuleNumber, FMSG_MB_YESNO, L"Config", MsgItems,
 				ARRAYSIZE(MsgItems), 0);
 	}
-	if (Opt.SelectedCopyContents) {
-		FAR_FIND_DATA *DirItems;
+	if (!Opt.SelectedCopyContents)
+		return TRUE;
 
-		int DirItemsNumber;
-		if (!Info.GetDirList(Path, &DirItems, &DirItemsNumber)) {
-			FreePanelItems(TmpPanelItem, TmpItemsNumber);
-			TmpItemsNumber = 0;
-			return FALSE;
+	FAR_FIND_DATA *entries = nullptr;
+	int count = 0;
+	if (!Info.GetDirList(Path, &entries, &count))
+		return FALSE;
+
+	// Own the SDK listing until every name has been copied. Keep the existing
+	// panel (including earlier selections) intact if the append cannot finish.
+	int copied = 0;
+	if (count > 0 && count <= INT_MAX - TmpItemsNumber
+			&& size_t(TmpItemsNumber + count) <= SIZE_MAX / sizeof(*TmpPanelItem)) {
+		auto *items = static_cast<PluginPanelItem *>(realloc(TmpPanelItem,
+				sizeof(*TmpPanelItem) * (TmpItemsNumber + count)));
+		if (items) {
+			TmpPanelItem = items;
+			for (; copied < count; ++copied) {
+				auto &item = items[TmpItemsNumber + copied];
+				item = {};
+				item.UserData = TmpItemsNumber + copied;
+				item.FindData = entries[copied];
+				const wchar_t *name = entries[copied].lpwszFileName;
+				item.FindData.lpwszFileName = name ? wcsdup(name) : nullptr;
+				if (!item.FindData.lpwszFileName)
+					break;
+			}
 		}
-		struct PluginPanelItem *NewPanelItem = (struct PluginPanelItem *)realloc(TmpPanelItem,
-				sizeof(*TmpPanelItem) * (TmpItemsNumber + DirItemsNumber));
-		if (NewPanelItem == NULL)
-			return FALSE;
-		TmpPanelItem = NewPanelItem;
-		memset(&TmpPanelItem[TmpItemsNumber], 0, sizeof(*TmpPanelItem) * DirItemsNumber);
-
-		for (int i = 0; i < DirItemsNumber; i++) {
-			struct PluginPanelItem *CurPanelItem = &TmpPanelItem[TmpItemsNumber];
-			CurPanelItem->UserData = TmpItemsNumber;
-			TmpItemsNumber++;
-
-			CurPanelItem->FindData = DirItems[i];
-			CurPanelItem->FindData.lpwszFileName = wcsdup(DirItems[i].lpwszFileName);
-		}
-		Info.FreeDirList(DirItems, DirItemsNumber);
 	}
+	Info.FreeDirList(entries, count);
+	if (copied != count) {
+		while (copied > 0)
+			free((void *)TmpPanelItem[TmpItemsNumber + --copied].FindData.lpwszFileName);
+		return FALSE;
+	}
+	TmpItemsNumber+= count;
 	return TRUE;
 }
 
@@ -229,26 +246,36 @@ void TmpPanel::CommitPutFiles(HANDLE hRestoreScreen, int Success)
 {
 	if (Success)
 		RemoveDups();
+	// Even a partially completed batch may have moved the array.
+	if (StartupOptCommonPanel) {
+		CommonPanels[PanelIndex].Items = TmpPanelItem;
+		CommonPanels[PanelIndex].ItemsNumber = TmpItemsNumber;
+	}
 	Info.RestoreScreen(hRestoreScreen);
 }
 
 int TmpPanel::SetFindList(const struct PluginPanelItem *PanelItem, int ItemsNumber)
 {
+	if (ItemsNumber < 0)
+		return FALSE;
+	auto *items = static_cast<PluginPanelItem *>(calloc(ItemsNumber ? ItemsNumber : 1, sizeof(PluginPanelItem)));
+	if (!items)
+		return FALSE;
+	for (int i = 0; i < ItemsNumber; ++i) {
+		items[i].UserData = i;
+		items[i].FindData = PanelItem[i].FindData;
+		const wchar_t *name = PanelItem[i].FindData.lpwszFileName;
+		items[i].FindData.lpwszFileName = name ? wcsdup(name) : nullptr;
+		if (!items[i].FindData.lpwszFileName) {
+			FreePanelItems(items, i);
+			return FALSE;
+		}
+	}
 	HANDLE hScreen = BeginPutFiles();
 	FindSearchResultsPanel();
 	FreePanelItems(TmpPanelItem, TmpItemsNumber);
-	TmpItemsNumber = 0;
-	TmpPanelItem = (PluginPanelItem *)malloc(sizeof(PluginPanelItem) * ItemsNumber);
-	if (TmpPanelItem) {
-		TmpItemsNumber = ItemsNumber;
-		memset(TmpPanelItem, 0, TmpItemsNumber * sizeof(*TmpPanelItem));
-		for (int i = 0; i < ItemsNumber; ++i) {
-			TmpPanelItem[i].UserData = i;
-			TmpPanelItem[i].FindData = PanelItem[i].FindData;
-			if (TmpPanelItem[i].FindData.lpwszFileName)
-				TmpPanelItem[i].FindData.lpwszFileName = wcsdup(TmpPanelItem[i].FindData.lpwszFileName);
-		}
-	}
+	TmpPanelItem = items;
+	TmpItemsNumber = ItemsNumber;
 	CommitPutFiles(hScreen, TRUE);
 	UpdateNotNeeded = TRUE;
 	return (TRUE);
@@ -345,9 +372,12 @@ void TmpPanel::RemoveEmptyItems()
 		}
 
 	TmpItemsNumber-= EmptyCount;
-	if (EmptyCount > 1)
-		TmpPanelItem =
-				(struct PluginPanelItem *)realloc(TmpPanelItem, sizeof(*TmpPanelItem) * (TmpItemsNumber + 1));
+	if (EmptyCount > 1) {
+		auto *smaller = static_cast<PluginPanelItem *>(realloc(TmpPanelItem,
+				sizeof(*TmpPanelItem) * (TmpItemsNumber + 1)));
+		if (smaller)
+			TmpPanelItem = smaller;
+	}
 
 	if (StartupOptCommonPanel) {
 		CommonPanels[PanelIndex].Items = TmpPanelItem;
@@ -679,43 +709,67 @@ void TmpPanel::ProcessSaveListKey()
 	}
 }
 
+static bool WriteListFile(std::string path, const PluginPanelItem *items, int count)
+{
+	ApprovedDestination approved;
+	struct stat target{};
+	if (!approved.CaptureRegularFile(path, target))
+		return false;
+
+	StagedFile stage(path, approved);
+	if (!stage)
+		return false;
+	FDScope out(stage.Path().c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+	if (!out.Valid())
+		return false;
+
+	std::string block("\xEF\xBB\xBF");
+	std::vector<char> encoded;
+	for (int i = 0; i < count; ++i) {
+		const wchar_t *name = items[i].FindData.lpwszFileName;
+		encoded.resize(4 * wcslen(name) + 1);
+		const int len = PWZ_to_PZ(name, encoded.data(), static_cast<int>(encoded.size()));
+		if (len <= 0) {
+			errno = EILSEQ;
+			return false;
+		}
+		block.append(encoded.data(), len - 1); // The conversion includes a terminating NUL.
+		block+= '\n';
+		if (block.size() >= 65536 || i == count - 1) {
+			if (WriteAll(out, block.data(), block.size()) != block.size())
+				return false;
+			block.clear();
+		}
+	}
+
+	if (approved.exists) {
+		struct stat staged{};
+		if (fstat(out, &staged) != 0)
+			return false;
+		if ((target.st_uid != staged.st_uid || target.st_gid != staged.st_gid)
+				&& fchown(out, target.st_uid, target.st_gid) != 0)
+			return false;
+		if (fchmod(out, approved.permissions) != 0)
+			return false;
+	}
+	if (fsync(out) != 0 || close(out.Detach()) != 0)
+		return false;
+	return stage.Publish();
+}
+
 void TmpPanel::SaveListFile(const wchar_t *Path)
 {
 	IfOptCommonPanel();
-
 	if (!TmpItemsNumber)
 		return;
 
-	StrBuf FullPath;
-	GetFullPath(Path, FullPath);
-
-	HANDLE hFile = CreateFile(FullPath, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-	if (hFile == INVALID_HANDLE_VALUE) {
-		const wchar_t *Items[] = {GetMsg(MError)};
-		Info.Message(Info.ModuleNumber, FMSG_WARNING | FMSG_ERRORTYPE | FMSG_MB_OK, NULL, Items, 1, 0);
-		return;
+	StrBuf full_path;
+	GetFullPath(Path, full_path);
+	if (!WriteListFile(Wide2MB(full_path.Ptr()), TmpPanelItem, TmpItemsNumber)) {
+		SetLastError(errno ? errno : EIO);
+		const wchar_t *items[] = {GetMsg(MError)};
+		Info.Message(Info.ModuleNumber, FMSG_WARNING | FMSG_ERRORTYPE | FMSG_MB_OK, NULL, items, 1, 0);
 	}
-
-	DWORD BytesWritten;
-
-	static const char bom_utf8[] = {'\xEF', '\xBB', '\xBF'};
-	WriteFile(hFile, &bom_utf8, sizeof(bom_utf8), &BytesWritten, NULL);
-
-	int i = 0;
-	do {
-		static const char *LF = "\n";
-		const wchar_t *FName = TmpPanelItem[i].FindData.lpwszFileName;
-
-	    size_t Size = 4 * wcslen(FName) + 1;
-	    LPSTR FNameA = new char[Size];
-	    PWZ_to_PZ(FName, FNameA, Size);
-
-		WriteFile(hFile, FNameA, sizeof(char) * strlen(FNameA), &BytesWritten, NULL);
-		WriteFile(hFile, LF, sizeof(char) * strlen(LF), &BytesWritten, NULL);
-
-	    delete[] FNameA;
-	} while (++i < TmpItemsNumber);
-	CloseHandle(hFile);
 }
 
 void TmpPanel::SwitchToPanel(int NewPanelIndex)
@@ -841,6 +895,7 @@ bool TmpPanel::GetFileInfoAndValidate(const wchar_t *FilePath, FAR_FIND_DATA *Fi
 		if (FindData->lpwszFileName)
 			free((void *)FindData->lpwszFileName);
 		FindData->lpwszFileName = wcsdup(FileName);
+		Result = FindData->lpwszFileName != nullptr;
 	}
 
 	return Result;

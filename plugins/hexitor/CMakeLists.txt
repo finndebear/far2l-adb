@@ -60,7 +60,7 @@ add_dependencies(${CURRENT_TARGET} copy_aux_files_for_${CURRENT_TARGET})
 
 if(TESTING)
     enable_testing()
-    add_executable(hexitor_save_test EXCLUDE_FROM_ALL tests/save_as.cpp src/file.cpp)
+    add_executable(hexitor_save_test tests/save_as.cpp src/file.cpp)
     target_compile_definitions(hexitor_save_test PRIVATE WINPORT_DIRECT UNICODE FAR_USE_INTERNALS)
     target_include_directories(hexitor_save_test PRIVATE src ../common/dialogs ${CMAKE_SOURCE_DIR}/far2l/far2sdk ${CMAKE_SOURCE_DIR}/WinPort)
     target_link_libraries(hexitor_save_test PRIVATE WinPort)

@@ -386,8 +386,26 @@ static void SaveAs(HANDLE hDlg) {
           nullptr, items, sizeof(items) / sizeof(items[0]), 0) != 0) return;
   }
   const auto approved = replace ? ApprovedDestination::Version(info, true) : ApprovedDestination{};
-  if (!WriteFileAtomically(mbPath, Wide2MB(content.c_str()), approved))
+  const auto exported = Wide2MB(content.c_str());
+  if (!WriteFileAtomically(mbPath, exported, approved)) {
     ShowSaveError(path, errno ? errno : EIO);
+    return;
+  }
+
+  // F2 can name the active page itself, even via a different parent path.
+  // Never acknowledge another writer's content as our new baseline.
+  const auto local = Wide2MB(GetMemoFilePath(g_currentMemo).c_str());
+  struct stat page{}, output{};
+  if (lstat(local.c_str(), &page) != 0 || lstat(mbPath.c_str(), &output) != 0 ||
+      page.st_dev != output.st_dev || page.st_ino != output.st_ino) return;
+  const auto version = ApprovedDestination::Version(page);
+  std::string written;
+  if (!ReadTextFile(local, written, false) || written != exported || !version.Matches(local)) {
+    ShowSaveError(path, ESTALE);
+    return;
+  }
+  g_versions[g_currentMemo] = version;
+  g_loadedContent = content;
 }
 
 SHAREDSYMBOL int WINAPI ConfigureW(int ItemNumber) {

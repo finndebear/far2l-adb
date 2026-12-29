@@ -48,6 +48,7 @@ bool ImageView::PrepareImage()
 		return false;
 	}
 
+	_render_stat = st;
 	StrWide2MB(FileSizeString(st.st_size), _file_size_str);
 	return ReadImage();
 }
@@ -73,9 +74,11 @@ try {
 		std::lock_guard<std::mutex> lk(_prefetch_mtx);
 		PrefetchedImage* hit = nullptr;
 		if (_prefetch_next.valid && _prefetch_next.file == _render_file &&
+		    SameFileVersion(_prefetch_next.version, _render_stat) &&
 		    (_prefetch_next.max_pixel_size == maxPixelSize || _prefetch_next.info.fullResolution || maxPixelSize == 0)) {
 			hit = &_prefetch_next;
 		} else if (_prefetch_prev.valid && _prefetch_prev.file == _render_file &&
+		           SameFileVersion(_prefetch_prev.version, _render_stat) &&
 		           (_prefetch_prev.max_pixel_size == maxPixelSize || _prefetch_prev.info.fullResolution || maxPixelSize == 0)) {
 			hit = &_prefetch_prev;
 		}
@@ -188,6 +191,9 @@ void ImageView::StartPrefetch()
 	bool need_prev = false;
 	{
 		std::lock_guard<std::mutex> lk(_prefetch_mtx);
+		// In a pair, both navigation directions point to the same neighbor.
+		if (_all_files.size() == 2 && _prefetch_prev.valid && _prefetch_prev.file == next_file)
+			std::swap(_prefetch_next, _prefetch_prev);
 		if (!_prefetch_next.valid || _prefetch_next.file != next_file ||
 		    (_prefetch_next.max_pixel_size != max_pixel_size && !_prefetch_next.info.fullResolution)) {
 			_prefetch_next.valid = false;
@@ -219,6 +225,7 @@ void ImageView::StartPrefetch()
 				    img.Width() > 0 && img.Height() > 0) {
 					std::lock_guard<std::mutex> lk(_prefetch_mtx);
 					target.file = file;
+					target.version = st;
 					target.image = std::move(img);
 					target.info = info;
 					target.max_pixel_size = max_pixel_size;
@@ -247,14 +254,13 @@ void ImageView::CancelAndJoinFullRes()
 	_fullres_done.store(false, std::memory_order_relaxed);
 }
 
-void ImageView::RequestResolution(double target_scale, int max_pixel_size)
+void ImageView::RequestResolution(int max_pixel_size)
 {
-	_fullres_target_scale = target_scale;
 	if (_fullres_thread.joinable()) {
 		if (_fullres_done.load(std::memory_order_acquire)) {
 			_fullres_thread.join();
 		} else {
-			return;  // Decode in progress, updated target_scale will be used when it finishes
+			return;  // Decode in progress, ApplyPendingFullRes rechecks the current scale
 		}
 	}
 	_fullres_ready.store(false, std::memory_order_relaxed);
@@ -264,13 +270,13 @@ void ImageView::RequestResolution(double target_scale, int max_pixel_size)
 	auto decoder = DecoderFactory::FindDecoder(file);
 	if (!decoder) return;
 	if (!decoder->SupportsDecodeScaling(file)) max_pixel_size = 0;
-	_fullres_thread = std::thread([this, file, decoder, max_pixel_size]() {
+	_fullres_thread = std::thread([this, file, decoder, max_pixel_size, version = _render_stat]() {
 		try {
 		Image tmp;
 		ImageDecodeInfo info;
 		struct stat st;
 		if (!DecodeCancelled(&_fullres_cancel) && StatPreviewFile(file, st) &&
-		    decoder->Decode(file, tmp, info, max_pixel_size, &_fullres_cancel) &&
+		    SameFileVersion(version, st) && decoder->Decode(file, tmp, info, max_pixel_size, &_fullres_cancel) &&
 		    !DecodeCancelled(&_fullres_cancel)) {
 			_fullres_img = std::move(tmp);
 			_fullres_info = info;
@@ -289,7 +295,9 @@ bool ImageView::ApplyPendingFullRes()
 	_fullres_done.store(false, std::memory_order_relaxed);
 	if (!_fullres_ready.exchange(false, std::memory_order_acq_rel)) return false;
 
-	if (_fullres_file != _render_file || _fullres_img.Width() == 0) return false;
+	struct stat now{};
+	if (_fullres_file != _render_file || _fullres_img.Width() == 0 ||
+	    !StatPreviewFile(_render_file, now) || !SameFileVersion(_render_stat, now)) return false;
 
 	_orig_image = std::move(_fullres_img);
 	_decode_info = _fullres_info;
@@ -313,7 +321,7 @@ bool ImageView::ApplyPendingFullRes()
 		const int source_max = std::max(_original_width, _original_height);
 		const int next_size = std::min(source_max,
 			std::max(required_size + required_size / 4, _decoded_max_size * 2));
-		RequestResolution(_scale, next_size >= source_max ? 0 : next_size);
+		RequestResolution(next_size >= source_max ? 0 : next_size);
 	}
 	return true;
 }
@@ -907,7 +915,9 @@ bool ImageView::Setup(SMALL_RECT &rc, const DecodeCancelFlag *cancel, bool keep_
 	_err_str.clear();
 
 	// Reuse already loaded image (e.g. from Preload() or before window resize)
-	if (_orig_image.Width() > 0 && _render_file == CurFile()) {
+	struct stat current{};
+	if (_orig_image.Width() > 0 && _render_file == CurFile() &&
+	    StatPreviewFile(_render_file, current) && SameFileVersion(_render_stat, current)) {
 		JustReset(keep_state);
 		if (render && !RenderImage()) {
 			return false;
@@ -981,8 +991,9 @@ bool ImageView::Iterate(bool forward)
 		// Cache current decoded image into opposite slot before changing file
 		if (_orig_image.Width() > 0 && !_render_file.empty()) {
 			std::lock_guard<std::mutex> lk(_prefetch_mtx);
-			auto &slot = forward ? _prefetch_prev : _prefetch_next;
+			auto &slot = (forward || _all_files.size() == 2) ? _prefetch_prev : _prefetch_next;
 			slot.file = _render_file;
+			slot.version = _render_stat;
 			slot.image = std::move(_orig_image);
 			slot.info = _decode_info;
 			slot.max_pixel_size = _decoded_max_size;
@@ -1049,7 +1060,7 @@ void ImageView::Scale(int change)
 					std::max(required_size + required_size / 4, _decoded_max_size * 2));
 				DBG("Requesting async resolution: scale=%.2f required=%d decoded=%d next=%d",
 					new_scale, required_size, _decoded_max_size, next_size);
-				RequestResolution(new_scale, next_size >= source_max ? 0 : next_size);
+				RequestResolution(next_size >= source_max ? 0 : next_size);
 			}
 		}
 		_scale = new_scale;

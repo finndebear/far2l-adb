@@ -62,9 +62,15 @@ int main(int, char** argv) {
     assert(args.size()==6 && !args.back() && storage[2]=="S");
     auto env=PrepareEnv(storage);
     assert(!env.back() && std::count(storage.begin(),storage.end(),"LC_ALL=en_US.UTF-8")==1);
+    // Exercise the real exec and timeout without launching a freshly written
+    // executable on every call. The actual "adb version" argument names the
+    // script read by /bin/sh, so omitting the argument also fails the test.
+    assert(!symlink("/bin/sh","adb"));
     auto probe=[](const char* command) {
-        std::ofstream("adb")<<"#!/bin/sh\n"<<command<<"\n";
-        assert(!chmod("adb",0700));
+        std::ofstream script("version");
+        script<<"#!/bin/sh\n"<<command<<"\n";
+        script.close();
+        assert(script.good());
         return tryAdbPath("./adb",250);
     };
     assert(probe("echo 'Android Debug Bridge version 1.0.41'"));

@@ -257,3 +257,51 @@ int main(){
     }
 }
 ''')
+
+# Hold the worker until the dialog ticker signals it. Count unconditional sleeps
+# instead of imposing a scheduling-dependent deadline on the test machine.
+modal = section('plugins/mtp/src/MTPDialogs.cpp', 'static void RunModalProgress(',
+                'ProgressOperation::ProgressOperation(')
+check('MTP progress wakes on completion and keeps a live dialog responsive', r'''
+#include <atomic>
+#include <cassert>
+#include <chrono>
+#include <condition_variable>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <thread>
+struct ProgressState {
+    std::atomic<bool> finished{false};
+    bool IsFinished() const { return finished.load(); }
+    void SetFinished() { finished=true; }
+};
+std::atomic<int> fixed_delays{0};
+void FixedDelay(std::chrono::milliseconds d){ ++fixed_delays; std::this_thread::sleep_for(d); }
+std::mutex events;
+std::condition_variable posted;
+int ticks=0;
+void PostNoopEvent(){
+    std::lock_guard<std::mutex> lock(events);
+    ++ticks;
+    posted.notify_all();
+}
+''' + modal.replace('std::this_thread::sleep_for(', 'FixedDelay(') + r'''
+int main(){
+    auto fast=std::make_shared<ProgressState>();
+    RunModalProgress(fast, [](auto&){}, []{});
+    assert(fast->IsFinished() && ticks==0);
+    ticks=0;
+    bool shown=false;
+    auto slow=std::make_shared<ProgressState>();
+    RunModalProgress(slow, [](auto&){
+        std::unique_lock<std::mutex> lock(events);
+        posted.wait(lock, []{return ticks>0;});
+    }, [&]{
+        shown=true;
+        std::unique_lock<std::mutex> lock(events);
+        posted.wait(lock,[&]{return slow->IsFinished();});
+    });
+    assert(shown && slow->IsFinished() && ticks>=2 && fixed_delays==0);
+}
+''')

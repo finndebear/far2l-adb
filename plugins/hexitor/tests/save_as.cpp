@@ -34,7 +34,7 @@ static std::string contents(const char* path)
 	return {std::istreambuf_iterator<char>(in), {}};
 }
 
-enum class Action { Copy, Cancel, CancelLater, Truncate, Replace };
+enum class Action { Copy, Cancel, CancelLater, Truncate, Replace, EditTarget, EditSource };
 struct Progress {
 	Action action;
 	unsigned calls = 0;
@@ -54,6 +54,10 @@ static DWORD CALLBACK progress(LARGE_INTEGER, LARGE_INTEGER copied, LARGE_INTEGE
 		fs::rename("target", "previous");
 		put("target", "concurrent");
 	}
+	if (state.calls == 2 && state.action == Action::EditTarget)
+		put("target", "concurrent edit");
+	if (state.calls == 2 && state.action == Action::EditSource)
+		put("source", std::string(9000, 'b'));
 	return PROGRESS_CONTINUE;
 }
 
@@ -88,6 +92,15 @@ static void check_source()
 	Progress state{Action::Truncate};
 	require(f.save_as(L"target", {}, progress, &state) != 0, "ignored premature EOF");
 	require(state.calls == 1 && contents("target") == "previous", "loop or replacement on EOF");
+
+	f.close();
+	put("source", std::string(9000, 'a'));
+	require(f.open(L"source") == 0, "reopen source");
+	Progress rewrite{Action::EditSource};
+	require(f.save_as(L"target", {}, progress, &rewrite) == ESTALE, "published mixed source versions");
+	require(rewrite.calls >= 2 && contents("target") == "previous" && !wcscmp(f.name(), L"source"),
+			"source change lost target or changed editor");
+
 }
 
 static void check_destination()
@@ -121,6 +134,23 @@ static void check_destination()
 	require(error == EFBIG && contents("target") == "previous", "partial replacement after write failure");
 	require(contents("source") == source && !wcscmp(f.name(), L"source"), "lost source after write failure");
 
+	ApprovedDestination approved;
+	require(!file::file_exist(L"new", approved), "unexpected existing name");
+	put("new", "arrived");
+	require(f.save_as(L"new", {}, nullptr, nullptr, &approved) != 0 && contents("new") == "arrived",
+			"unconfirmed new target replaced");
+	fs::remove("new");
+	require(file::file_exist(L"target", approved), "missing existing target");
+	fs::rename("target", "confirmed");
+	put("target", "changed during prompt");
+	require(f.save_as(L"target", {}, nullptr, nullptr, &approved) != 0
+			&& contents("target") == "changed during prompt", "lost concurrent target");
+	Progress edit{Action::EditTarget};
+	require(file::file_exist(L"target", approved), "capture replacement");
+	require(f.save_as(L"target", {}, progress, &edit, &approved) != 0
+			&& contents("target") == "concurrent edit", "lost in-place edit");
+	fs::remove("target");
+	fs::rename("confirmed", "target");
 	Progress race{Action::Replace};
 	require(f.save_as(L"target", {}, progress, &race) != 0, "replaced a different file");
 	require(contents("target") == "concurrent" && contents("previous") == "previous", "lost replacement");
@@ -128,7 +158,8 @@ static void check_destination()
 	fs::rename("previous", "target");
 	require(!chmod("target", 0600), "set mode");
 	Progress copy{Action::Copy};
-	require(f.save_as(L"target", {{0, 'x'}, {4095, 'y'}, {4096, 'z'}, {8999, '!'}}, progress, &copy) == 0,
+	require(file::file_exist(L"target", approved), "renew approval");
+	require(f.save_as(L"target", {{0, 'x'}, {4095, 'y'}, {4096, 'z'}, {8999, '!'}}, progress, &copy, &approved) == 0,
 			"save edited copy");
 	std::string expected(source);
 	expected[0] = 'x';

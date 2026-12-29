@@ -1,6 +1,8 @@
 #include "Config.hpp"
 
 #include <cassert>
+#include <cstdlib>
+#include <unistd.h>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -19,9 +21,10 @@ int main(int argc, char **argv)
 	}
 	assert(has_preset);
 
-	auto temporary = fs::temp_directory_path() / "far2l-transformer-config-test";
-	fs::remove_all(temporary);
-	fs::create_directories(temporary);
+	auto pattern = (fs::temp_directory_path() / "far2l-transformer-XXXXXX").string();
+	if (!mkdtemp(pattern.data()))
+		return 1;
+	const fs::path temporary(pattern);
 	{
 		std::ofstream file(temporary / "custom.ini", std::ios::binary);
 		file << "[FileType \"Test\"]\n"

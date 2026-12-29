@@ -117,8 +117,23 @@ struct Mountpoints : std::vector<Mountpoint>
 	{
 		std::mutex mtx;
 		std::condition_variable cond;
-		int cnt{0};
+		size_t cnt = 0;
+		bool accepting = true;
 	} pending;
+
+	const Mountpoint *Find(const std::string &path) const
+	{
+		const Mountpoint *best = nullptr;
+		for (const auto &mount : *this) {
+			const auto n = mount.path.size();
+			if (!n || (best && n <= best->path.size()) || !StrStartsFrom(path, mount.path.c_str()))
+				continue;
+			// A mount at /data does not own its sibling /database.
+			if (n == path.size() || mount.path.back() == '/' || path[n] == '/')
+				best = &mount;
+		}
+		return best;
+	}
 };
 
 static std::atomic<unsigned int> s_mount_info_threads{0};
@@ -133,6 +148,9 @@ class ThreadedStatFS : Threaded
 		struct statfs s{};
 		int r = statfs((*_mps)[_mpi].path.c_str(), &s);
 		if (r == 0) {
+			std::lock_guard<std::mutex> lock(_mps->pending.mtx);
+			if (!_mps->pending.accepting)
+				return nullptr;
 			(*_mps)[_mpi].total = ((unsigned long long)s.f_blocks) * s.f_bsize; //f_frsize;
 			(*_mps)[_mpi].avail = ((unsigned long long)s.f_bavail) * s.f_bsize; //f_frsize;
 			(*_mps)[_mpi].free_ = ((unsigned long long)s.f_bfree) * s.f_bsize; //f_frsize;
@@ -150,6 +168,8 @@ public:
 	ThreadedStatFS(std::shared_ptr<Mountpoints> &mps, size_t mpi)
 		: _mps(mps), _mpi(mpi)
 	{
+		std::lock_guard<std::mutex> lock(_mps->pending.mtx);
+		++_mps->pending.cnt;
 		++s_mount_info_threads;
 	}
 
@@ -227,7 +247,7 @@ MountInfo::MountInfo(bool for_location_menu)
 			for (auto &part : parts) {
 				Environment::UnescapeCLikeSequences(part);
 			}
-			if (parts.size() > 1 && StrStartsFrom(parts[1], "/")
+			if (parts.size() >= 3 && StrStartsFrom(parts[1], "/")
 				&& (!for_location_menu || !lme.Match(parts[1].c_str())))
 			{
 				bool multi_thread_friendly;
@@ -255,9 +275,6 @@ MountInfo::MountInfo(bool for_location_menu)
 
 				} else {
 					multi_thread_friendly = (parts[0] == "tmpfs" || parts[0] == "proc");
-				}
-				if (parts.size() == 1) {
-					parts.emplace_back();
 				}
 				_mountpoints->emplace_back(Mountpoint{
 					parts[1],
@@ -320,31 +337,19 @@ MountInfo::MountInfo(bool for_location_menu)
 			try {
 				(*_mountpoints)[i].bad = true;
 				(new ThreadedStatFS(_mountpoints, i))->Start();
-				std::unique_lock<std::mutex> lock(_mountpoints->pending.mtx);
-				_mountpoints->pending.cnt++;
 
 			} catch (std::exception &e) {
 				fprintf(stderr, "%s: %s\n", __FUNCTION__, e.what());
 			}
 		}
-		for (DWORD ms = 0; ;) {
-			std::chrono::milliseconds ms_before = std::chrono::duration_cast< std::chrono::milliseconds >
-				(std::chrono::steady_clock::now().time_since_epoch());
-			{
-				std::unique_lock<std::mutex> lock(_mountpoints->pending.mtx);
-				if (_mountpoints->pending.cnt == 0) {
-					break;
-				}
-				_mountpoints->pending.cond.wait_for(lock,
-					std::chrono::milliseconds(DISK_SPACE_QUERY_TIMEOUT_MSEC - ms));
-			}
-			ms+= (std::chrono::duration_cast< std::chrono::milliseconds >
-				(std::chrono::steady_clock::now().time_since_epoch()) - ms_before).count();
-			if (ms >= DISK_SPACE_QUERY_TIMEOUT_MSEC) {
-				fprintf(stderr, "%s: timed out\n", __FUNCTION__);
-				break;
-			}
+		auto &pending = _mountpoints->pending;
+		std::unique_lock<std::mutex> lock(pending.mtx);
+		if (!pending.cond.wait_for(lock, std::chrono::milliseconds(DISK_SPACE_QUERY_TIMEOUT_MSEC),
+				[&]{ return pending.cnt == 0; })) {
+			fprintf(stderr, "%s: timed out\n", __FUNCTION__);
 		}
+		// Workers can outlive the menu. Publish an immutable snapshot to Enum().
+		pending.accepting = false;
 	}
 
 	for (const auto &it : *_mountpoints) {
@@ -362,13 +367,8 @@ std::string MountInfo::GetFileSystem(const std::string &path) const
 {
 	std::string out;
 #ifndef __HAIKU__
-	size_t longest_match = 0;
-	for (const auto &it : *_mountpoints) {
-		if (it.path.size() > longest_match && StrStartsFrom(path, it.path.c_str())) {
-			longest_match = it.path.size();
-			out = it.filesystem;
-		}
-	}
+	if (const auto *mount = _mountpoints->Find(path))
+		out = mount->filesystem;
 
 	if (out.empty()) {
 		struct statfs sfs{};
@@ -402,18 +402,10 @@ std::string MountInfo::GetFileSystem(const std::string &path) const
 
 std::string MountInfo::GetFileSystemMountPoint(const wchar_t *lpwsz_path) const
 {
-	std::string out;
-	size_t longest_match = 0;
 	FARString str_real_path;
 	ConvertNameToReal(lpwsz_path, str_real_path);
-	const std::string &path = Wide2MB( str_real_path.CPtr() );
-	for (const auto &it : *_mountpoints) {
-		if (it.path.size() > longest_match && StrStartsFrom(path, it.path.c_str())) {
-			longest_match = it.path.size();
-			out = it.path;
-		}
-	}
-	return out;
+	const auto *mount = _mountpoints->Find(Wide2MB(str_real_path.CPtr()));
+	return mount ? mount->path : std::string();
 }
 
 bool MountInfo::IsMultiThreadFriendly(const std::string &path) const
@@ -422,13 +414,6 @@ bool MountInfo::IsMultiThreadFriendly(const std::string &path) const
 		return (_mtfs == 'e' || _mtfs == 'E');
 	}
 
-	bool out = true;
-	size_t longest_match = 0;
-	for (const auto &it : *_mountpoints) {
-		if (it.path.size() > longest_match && StrStartsFrom(path, it.path.c_str())) {
-			longest_match = it.path.size();
-			out = it.multi_thread_friendly;
-		}
-	}
-	return out;
+	const auto *mount = _mountpoints->Find(path);
+	return !mount || mount->multi_thread_friendly;
 }

@@ -48,6 +48,36 @@ class Framework(unittest.TestCase):
         self.assertEqual(args.mtp_address, ['1:2'])
         self.assertEqual([t.name for t in run.select(args, self.root)], ['device.adb.1', 'device.mtp.1'])
 
+    def test_native_plugin_tests(self):
+        args = run.options(['--group', 'regression'])
+        cases = {c.name: c for c in run.select(args, self.root)}
+        for name, target in [('transformer.config', 'transformer_config_test'),
+                             ('jumpword.words', 'jumpword_tests')]:
+            case = cases[name]
+            self.assertIn('--no-tests=error', case.command)
+            self.assertIn('^' + target + '$', case.command)
+            self.assertEqual([c.name for c in prerequisites([case], args, self.root)], [target])
+
+    def test_default_build_is_not_repeated(self):
+        args = run.options(['--build'])
+        cases = run.select(args, self.root)
+        steps = list(prerequisites(cases, args, self.root))
+        self.assertEqual([s.name for s in steps], ['configure', 'build', 'smoke'])
+        args = run.options(['--build', '--group', 'device', '--mtp-address', '1:2'])
+        steps = list(prerequisites(run.select(args, self.root), args, self.root))
+        self.assertEqual([s.name for s in steps], ['configure', 'build', 'mtp_device_test'])
+
+    def test_failed_build_blocks_native_targets(self):
+        seen = []
+        def fail(case, *args):
+            seen.append(case.name)
+            return dict(name=case.name, suite=case.suite, status='failed', reason='injected', seconds=0)
+        with patch.object(run, 'execute', fail), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(run.main(['--build', '-k', 'jumpword.', '--report-dir', str(self.root)]), 1)
+        self.assertEqual(seen, ['configure'])
+        data = json.loads(next(self.root.glob('*/results.json')).read_text())
+        self.assertEqual(data['cases'][-1]['reason'], 'blocked by build')
+
     def test_readonly_fixture(self):
         source = self.root / 'smoke'
         (source / 'initdir').mkdir(parents=True)

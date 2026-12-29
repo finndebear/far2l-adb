@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <memory>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -44,6 +45,29 @@ ApprovedDestination ApprovedDestination::Version(const struct stat &s, bool pres
 #endif
 	if (preserve_permissions && S_ISREG(s.st_mode)) result.permissions = s.st_mode & 0777;
 	return result;
+}
+
+bool ApprovedDestination::CaptureRegularFile(std::string &path, struct stat &target)
+{
+	*this = {};
+	if (lstat(path.c_str(), &target) != 0)
+		return errno == ENOENT;
+	if (S_ISLNK(target.st_mode)) {
+		std::unique_ptr<char, decltype(&free)> resolved(realpath(path.c_str(), nullptr), &free);
+		if (!resolved)
+			return false;
+		path.assign(resolved.get());
+		if (lstat(path.c_str(), &target) != 0)
+			return false;
+	}
+	if (!S_ISREG(target.st_mode)) {
+		errno = EINVAL;
+		return false;
+	}
+	if (access(path.c_str(), W_OK) != 0)
+		return false;
+	*this = Version(target, true);
+	return true;
 }
 
 bool ApprovedDestination::Matches(const std::string &path) const

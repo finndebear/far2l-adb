@@ -2,6 +2,8 @@
 #include "Settings.h"
 #include "FileActions.h"
 #include <utils.h>
+#include <FileVersion.h>
+#include <set>
 #include <cerrno>
 #include <cstring>
 #include <cstdlib>
@@ -20,6 +22,21 @@ static void FileActionError(const std::string &path, const std::string &error)
 	const wchar_t *items[] = {g_settings.Msg(M_TITLE), g_settings.Msg(M_FILE_ACTION_FAILED),
 		filename.c_str(), detail.c_str(), g_settings.Msg(M_OK)};
 	g_far.Message(g_far.ModuleNumber, FMSG_WARNING, nullptr, items, ARRAYSIZE(items), 1);
+}
+
+// A modal dialog can outlive the selected directory entry.
+static bool ConfirmedEntryStillPresent(const std::string &path, struct stat approved, bool earlier_link = false)
+{
+	struct stat now{};
+	if (lstat(path.c_str(), &now) != 0) {
+		FileActionError(path, strerror(errno));
+		return false;
+	}
+	// Removing another selected name for this inode updates ctime.
+	if (earlier_link) approved.st_ctim = now.st_ctim;
+	if (SameFileVersion(approved, now)) return true;
+	FileActionError(path, strerror(ESTALE));
+	return false;
 }
 
 // Rename without ever replacing an existing directory entry, including a dangling symlink.
@@ -42,6 +59,12 @@ static bool RenameNoReplace(const std::string &source, const std::string &destin
 
 void PreviewRenameFile(const std::string &directory, const std::string &name, std::string &renamed)
 {
+	const std::string source = directory + '/' + name;
+	struct stat approved{};
+	if (lstat(source.c_str(), &approved) != 0) {
+		FileActionError(source, strerror(errno));
+		return;
+	}
 	std::vector<wchar_t> buffer(4096);
 	const auto original = StrMB2Wide(name);
 	if (!g_far.InputBox(g_settings.Msg(M_KEY_RENAME), g_settings.Msg(M_RENAME_PROMPT),
@@ -54,7 +77,7 @@ void PreviewRenameFile(const std::string &directory, const std::string &name, st
 		FileActionError(name, Wide2MB(g_settings.Msg(M_INVALID_FILENAME)));
 		return;
 	}
-	const std::string source = directory + '/' + name;
+	if (!ConfirmedEntryStillPresent(source, approved)) return;
 	const std::string destination = directory + '/' + destination_name;
 	if (!RenameNoReplace(source, destination)) {
 		FileActionError(source, strerror(errno));
@@ -111,18 +134,27 @@ void PreviewDeleteFiles(const std::vector<std::string> &paths, bool permanent)
 	if (paths.empty()) return;
 	const bool trash = !permanent && (g_far.AdvControl(g_far.ModuleNumber,
 		ACTL_GETSYSTEMSETTINGS, nullptr, nullptr) & FSS_DELETETORECYCLEBIN);
+	std::vector<struct stat> approved(paths.size());
+	for (size_t i = 0; i < paths.size(); ++i) {
+		if (lstat(paths[i].c_str(), &approved[i]) != 0) {
+			if (errno == ENOENT) {
+				approved[i].st_mode = 0;
+				continue;
+			}
+			FileActionError(paths[i], strerror(errno));
+			return;
+		}
+	}
 	const auto subject = paths.size() == 1 ? StrMB2Wide(paths.front()) : std::to_wstring(paths.size());
 	const wchar_t *items[] = {g_settings.Msg(M_KEY_DELETE),
 		g_settings.Msg(trash ? M_CONFIRM_TRASH : M_CONFIRM_DELETE), subject.c_str(),
 		g_settings.Msg(trash ? M_MOVE_TO_TRASH : M_DELETE_PERMANENTLY), g_settings.Msg(M_CANCEL)};
 	if (g_far.Message(g_far.ModuleNumber, FMSG_WARNING, nullptr, items, ARRAYSIZE(items), 2) != 0) return;
-	for (const auto &path : paths) {
-		struct stat info{};
-		if (lstat(path.c_str(), &info) != 0) {
-			if (errno == ENOENT) continue;
-			FileActionError(path, strerror(errno));
-			break;
-		}
+	std::set<std::pair<dev_t, ino_t>> linked;
+	for (size_t i = 0; i < paths.size(); ++i) {
+		const auto &path = paths[i];
+		const auto &info = approved[i];
+		if (!info.st_mode) continue;
 		if (!S_ISREG(info.st_mode) && !S_ISLNK(info.st_mode)) {
 			FileActionError(path, Wide2MB(g_settings.Msg(M_FILES_ONLY)));
 			break;
@@ -133,6 +165,8 @@ void PreviewDeleteFiles(const std::vector<std::string> &paths, bool permanent)
 				filename.c_str(), g_settings.Msg(M_KEY_DELETE), g_settings.Msg(M_CANCEL)};
 			if (g_far.Message(g_far.ModuleNumber, FMSG_WARNING, nullptr, readonly, ARRAYSIZE(readonly), 2) != 0) break;
 		}
+		const bool earlier_link = info.st_nlink > 1 && !linked.emplace(info.st_dev, info.st_ino).second;
+		if (!ConfirmedEntryStillPresent(path, info, earlier_link)) break;
 		std::string error;
 		if (trash) {
 #ifdef __APPLE__

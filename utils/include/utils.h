@@ -179,10 +179,10 @@ template <class CharT>
 
 
 template <class CharT>
-	std::basic_string<CharT> ExtractFileName(std::basic_string<CharT> str, CharT slash = '/')
+	std::basic_string<CharT> ExtractFileName(const std::basic_string<CharT> &str, CharT slash = '/')
 {
 	const size_t p = str.rfind(slash);
-	return (p != std::string::npos) ? str.substr( p + 1, str.size() - (p + 1) ) : str;
+	return (p != std::string::npos) ? str.substr(p + 1) : str;
 }
 
 

@@ -130,7 +130,7 @@ def run(args, scratch):
     sha = revision()
     for case in setup + tests:
         dependencies = set(case.needs)
-        if 'app' in dependencies and args.build:
+        if args.build and case.suite != 'setup' and dependencies - {'smoke'}:
             dependencies.add('build')
         blocked = failed & dependencies
         if blocked or (args.fail_fast and failed):

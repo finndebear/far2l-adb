@@ -41,10 +41,12 @@ def catalog(build, scratch, adb=(), mtp=()):
     yield Case('go.vet', 'UT', ('go', 'vet', '-mod=readonly', './...'), go, tools=('go',))
     yield Case('go.modules', 'IT', ('go', 'mod', 'verify'), go, tools=('go',))
     faults = {'copy_clone', 'copy_destination', 'copy_fallback', 'copy_short_write',
-              'keyfile_rename', 'plugin_move', 'save_failure', 'upload_move', 'write_all'}
+              'keyfile_rename', 'keyfile_io', 'clipboard_cut', 'vt_reader_start', 'plugin_move',
+              'save_failure', 'upload_move', 'write_all', 'panel_list', 'panel_items', 'gutter_io',
+              'clipboard_backend', 'registry_io', 'host_export', 'python_clipboard'}
     for path in scripts(TESTING / 'perf-regressions'):
         yield Case('core.' + path.stem, 'DT' if path.stem in faults else 'UT',
-                   PYTHON + (path,), group='regression', tools=(cxx,))
+                   PYTHON + (path,), group='regression', tools={'install_prefix': ('cmake',), 'python_clipboard': ()}.get(path.stem, (cxx,)))
     for plugin in ('adb', 'mtp', 'memo', 'preview'):
         for path in scripts(ROOT / 'plugins' / plugin / 'tests'):
             suite = 'IT'
@@ -54,12 +56,16 @@ def catalog(build, scratch, adb=(), mtp=()):
                 suite = 'DT'
             yield Case(plugin + '.' + path.stem, suite, PYTHON + (path,),
                        group='regression', tools=(cxx,))
-    for scenario in ('runs', 'source', 'destination'):
-        test = 'hexitor_save_' + scenario
-        yield Case('hexitor.' + scenario, 'IT' if scenario == 'runs' else 'DT',
-                   ('ctest', '--test-dir', build / 'plugins/hexitor', '--no-tests=error',
+    for name, suite, folder, target, test in (
+        ('transformer.config', 'UT', 'transformer', 'transformer_config_test', 'transformer_config_test'),
+        ('jumpword.words', 'UT', 'jumpword/tests', 'jumpword_tests', 'jumpword_tests'),
+        *(('hexitor.' + s, 'IT' if s == 'runs' else 'DT', 'hexitor', 'hexitor_save_test',
+           'hexitor_save_' + s) for s in ('runs', 'source', 'destination')),
+    ):
+        yield Case(name, suite,
+                   ('ctest', '--test-dir', build / 'plugins' / folder, '--no-tests=error',
                     '--output-on-failure', '--timeout', '30', '-R', '^' + test + '$'),
-                   group='regression', needs=('hexitor_save_test',), tools=('ctest', 'cmake'))
+                   group='regression', needs=(target,), tools=('ctest', 'cmake'))
     yield Case('winport.directory', 'IT', (build / 'WinPort/WinPortDirectoryTest',),
                needs=('WinPortDirectoryTest',), tools=('cmake',))
     yield Case('terminal.interrupt', 'IT', PYTHON + (TESTING / 'vtshell/interrupt.py',),
@@ -96,6 +102,9 @@ def prerequisites(tests, args, scratch):
                    '-DCMAKE_BUILD_TYPE=Release', *args.cmake_arg, '-DTESTING=YES'),
                    tools=('cmake', 'ninja'), timeout=600)
         yield Case('build', 'setup', cmake, tools=('cmake',), needs=('configure',), timeout=3600)
+        # All offline native tests are now part of the default TESTING build.
+        # The hardware probe is deliberately EXCLUDE_FROM_ALL.
+        needs = needs & {'mtp_device_test', 'smoke'}
     for name in sorted(needs - {'app', 'smoke'}):
         yield Case(name, 'setup', cmake + ('--target', name), tools=('cmake',),
                    needs=('build',) if args.build else (), timeout=600)

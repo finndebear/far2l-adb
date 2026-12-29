@@ -15,6 +15,13 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class Workflows(unittest.TestCase):
+    def test_release_smoke_before_upload(self):
+        workflow = (ROOT / '.github/workflows/artifacts.yml').read_text()
+        self.assertIn('ctest --no-tests=error', workflow)
+        self.assertLess(workflow.index('ctest '), workflow.index('actions/upload-artifact'))
+        self.assertNotIn('-DTESTING=yes', workflow)
+        self.assertIn('add_test(NAME far2l_version', (ROOT / 'CMakeLists.txt').read_text())
+
     def test_build_matrix(self):
         workflow = (ROOT / '.github/workflows/build.yml').read_text()
         for job in ['ubuntu-medium-compiler', 'macoslatest-arm64']:

@@ -9,6 +9,7 @@
 #include <FormatFileInfo.h>
 #include <algorithm>
 #include <chrono>
+#include <condition_variable>
 #include <sstream>
 #include <iomanip>
 
@@ -620,33 +621,43 @@ static void PostNoopEvent() {
 static void RunModalProgress(std::shared_ptr<ProgressState> state,
                              std::function<void(ProgressState&)> work,
                              std::function<void()> show_dialog) {
-    std::thread worker([state, work = std::move(work)]() {
+    std::mutex mutex;
+    std::condition_variable changed;
+    bool showing = false;
+    std::thread worker([&, work = std::move(work)]() {
         try { work(*state); } catch (...) {}
+        std::unique_lock<std::mutex> lock(mutex);
         state->SetFinished();
-        PostNoopEvent();
+        const bool wake_dialog = showing;
+        lock.unlock();
+        changed.notify_all();
+        if (wake_dialog) PostNoopEvent();
     });
-    // Delay-show 300ms (ADB Lessons E1): sub-second ops (in-device MoveObject, single-file rename, etc.) never flash the modal — feels like a plain mv.
-    constexpr int kDelayMs = 300;
-    constexpr int kPollMs = 25;
-    int waited = 0;
-    while (waited < kDelayMs && !state->IsFinished()) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(kPollMs));
-        waited += kPollMs;
-    }
-    if (!state->IsFinished()) {
-        std::atomic<bool> stop{false};
-        std::thread ticker([state, &stop]() {
-            while (!stop.load() && !state->IsFinished()) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(250));
-                if (stop.load() || state->IsFinished()) break;
+    // Avoid a dialog for quick operations and wake promptly on completion.
+    std::unique_lock<std::mutex> lock(mutex);
+    const bool finished = changed.wait_for(lock, std::chrono::milliseconds(300),
+        [&]{ return state->IsFinished(); });
+    showing = !finished;
+    lock.unlock();
+    if (!finished) {
+        std::thread ticker([&]() {
+            std::unique_lock<std::mutex> tick_lock(mutex);
+            while (!changed.wait_for(tick_lock, std::chrono::milliseconds(250),
+                    [&]{ return !showing || state->IsFinished(); })) {
+                tick_lock.unlock();
                 PostNoopEvent();
+                tick_lock.lock();
             }
         });
         show_dialog();
-        stop.store(true);
-        if (ticker.joinable()) ticker.join();
+        {
+            std::lock_guard<std::mutex> stop_lock(mutex);
+            showing = false;
+        }
+        changed.notify_all();
+        ticker.join();
     }
-    if (worker.joinable()) worker.join();
+    worker.join();
 }
 
 ProgressOperation::ProgressOperation(bool is_move, bool is_multi, bool is_upload)
