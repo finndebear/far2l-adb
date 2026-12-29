@@ -141,6 +141,7 @@ print('Python viewer fallback and deterministic release: PASS')
 check('Python callbacks use defaults and release only real references', r'''
 #include <cassert>
 #include <cstdarg>
+#include <cstddef>
 #include <initializer_list>
 #include <cstdint>
 using HANDLE=void*;
