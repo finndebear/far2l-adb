@@ -1,113 +1,67 @@
-# far2l ADB plugin — version 1.2
+# ADB panel for far2l
 
-Browse and manage files on Android devices over ADB.
+Browse an Android device from one panel and keep a local folder in the other. The ADB panel also runs commands on the selected device. For USB file transfer without enabling Android debugging, use the [MTP panel](../mtp/README.md).
 
-## Features
+## Connect
 
-- Auto-detect devices; pick from the list when more than one is connected
-- F3/F5/F6/F7/F8 — view, copy, move, mkdir, delete (progress + Esc-abort)
-- Unified destination parser for F5/F6 and Shift+F5/F6:
-  - `adb:/abs/path` — on-device absolute
-  - `/abs/path` — local FS (host pull/push)
-  - `rel/path` — on-device relative
-  - single leaf — rename intent
-- Overwrite dialog — `Overwrite` / `Skip` / `Newer` (mtime gate) / `Rename` (auto `name(2)`) / `Cancel`; `Remember choice` checkbox makes the action sticky for the batch; `New` / `Existing` rows show size + mtime and open the corresponding file in the viewer when clicked
-- Same-device cross-panel: in-device `cp -a` / `mv` (no host roundtrip); host-mediated fallback if the device refuses
-- Atomic-aside-rename overwrite — push failures leave the original intact
-- Auto-mkdir of intermediate destination dirs
-- Shell commands from the far2l command line; output to user screen (Ctrl+O)
+1. Install [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools). If you already use the Android SDK, put its `platform-tools` directory on `PATH`.
+2. Enable USB debugging, connect the device and approve this computer on the device. Run `adb devices -l`. Wait for the state `device`. An `unauthorized` or `offline` entry isn't ready.
+3. Open **F11 → ADB Plugin** or **Alt+F1 / Alt+F2 → ADB**. With several devices, select the intended serial and press Enter. With one device the panel connects directly.
 
-## Build
+The plugin also looks for `adb` under `ANDROID_HOME`, `ANDROID_SDK_ROOT`, common SDK locations and Homebrew or system binary directories. If detection fails, compare `adb version` in the environment that launched far2l with the one in your terminal.
 
-From the far2l build directory:
+## Copy, move and rename
 
-```bash
-cmake --build . --target adb
-```
+Start with **F5** to copy. **F6** moves the selection. **Shift+F5** proposes a duplicate name and **Shift+F6** renames the item under the cursor. The same destination rules apply to all four commands.
 
-Output: `install/Plugins/adb/plug/adb.far-plug-wide` plus language and help files.
+| Example | Destination |
+| --- | --- |
+| `adb:/sdcard/Download/` | Absolute directory **on Android** |
+| `/tmp/photos/` | Absolute directory **on the computer** |
+| `../archive/` | Directory relative to the current Android folder |
+| `cover.jpg` | New name for one item |
 
-## Install
+A final slash makes a directory explicit. The plugin can create missing intermediate directories. When both panels point to the same device, the plugin first tries a device-side copy or move. If that operation is unsupported, the data can travel through the computer.
 
-Copy `install/Plugins/adb/` into far2l's Plugins folder:
+On a conflict, choose **Overwrite**, **Skip**, **Newer**, **Rename** or **Cancel**. **Newer** needs two known timestamps and a strictly newer source. **Rename** picks an available name such as `photo(2).jpg`. **Remember choice** applies to the batch. Click the incoming or existing file row to inspect it.
 
-- macOS: `/Applications/far2l.app/Contents/MacOS/Plugins/`
-- Linux (system): `/usr/lib/far2l/Plugins/`
-- Linux (user): `~/.local/lib/far2l/Plugins/`
+An overwrite temporarily moves the old destination aside. If a replacement fails, check the reported recovery path before retrying. A move from the computer refuses a file with multiple hard links, even inside a selected directory. Use **F5** if you need to keep those links.
 
-Restart far2l. The plugin appears in **F11 → ADB Plugin** and in **Alt+F1 / Alt+F2 → ADB**.
-
-## Prerequisites
-
-`adb` in `PATH`, or one of: `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, `$ANDROID_HOME/platform-tools`, `$ANDROID_SDK_ROOT/platform-tools`, `~/Library/Android/sdk/platform-tools` (macOS), `~/Android/sdk/platform-tools` (Linux).
-
-Install: `brew install android-platform-tools` / `apt install adb` / `dnf install android-tools` / `pacman -S android-tools`, or [SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools).
-
-Enable USB debugging on the device, accept the RSA fingerprint, verify with `adb devices`.
-
-## Usage
-
-1. Open from the F11 menu or **Alt+F1 / Alt+F2 → ADB**.
-2. One device — auto-connects; multiple — pick one and press Enter.
-3. Navigate and copy/move/delete as usual.
-4. Type shell commands in the command line:
-   ```
-   ls -la /sdcard
-   ps -A | grep system
-   getprop ro.build.version.release
-   ```
-   Output appears in far2l's user screen (Ctrl+O to revisit). A non-zero exit with no stdout is surfaced as `->[Exit code: N]`.
-
-### Moving files from the computer to a device
-
-F6 rejects a local file with multiple hard links. If a folder contains one, F6 rejects that folder before uploading or deleting its contents. This also applies when the other link is outside the selection. Use F5 to copy the contents and keep the original links on the computer.
-
-With **Newer**, both timestamps must be known and the source must be newer. When a timestamp is unavailable, the plugin skips the replacement or reports a metadata error. Use **Overwrite** to replace explicitly.
-
-## Key bindings
+## Panel controls and shell
 
 | Key | Action |
-|---|---|
-| Enter | Enter directory / connect to device |
-| `..` | Up; on device root → device selector; on selector → close plugin |
-| F3 | View file (pulled to temp, chmod 0644) |
-| F5 / F6 | Copy / Move (single dialog, parser-driven) |
-| Shift+F5 | Duplicate (default `<name>.copy`) |
-| Shift+F6 | Rename file under cursor |
-| F7 | Make directory |
-| F8 | Delete |
-| Esc | Abort current transfer |
-| F10 | Close plugin |
-| Ctrl+\ | Go to root |
-| Ctrl+R | Refresh panel |
-| Ctrl+O | Show command output history |
+| --- | --- |
+| Enter, `..`, Ctrl+\ | Open a directory, go up, or return to the root. Above the root is the device list. |
+| F3 | Pull a temporary copy and open it in the viewer |
+| F7 / F8 | Create a directory / delete the selection |
+| Esc | Request cancellation of a transfer |
+| Ctrl+R | Refresh after another app changed the directory |
+| Ctrl+O | Revisit command output |
+| F1 / F10 | Open localized help / close the panel |
 
-## Localization
+Commands typed with the ADB panel active run on Android. For example, `getprop ro.build.version.release` prints the Android version. A successful `cd` updates the panel. Interactive programs need a terminal and cannot run in this shell.
 
-All user-visible strings (panel titles, column headers, dialog titles, buttons, progress labels, error pop-ups, confirmations) go through `GetMsg()` and ship in English (`adbEng.lng`) and Russian (`adbRus.lng`); the active language follows far2l's UI language. Help files (`.hlf`) are also localized — pressing **F1** in the plugin shows Russian help under Russian far2l. To add a language: copy `adbEng.lng` to `adb<XX>.lng`, translate the strings, keep the line order; same for the `.hlf`.
+A metadata command has a 30-second limit. For transfers with progress output the 30 seconds measure **inactivity**. A long transfer that continues to report progress can finish. Silent device-side file operations use a separate path. After a disconnect, reconnect to the same serial and refresh both panels before retrying a move.
 
-## Notes
+## Build and test
 
-- All commands typed on an ADB panel are forwarded to the device shell — no host fallback.
-- Interactive tools (`vi`, `less`, `top`) are not supported (non-PTY session).
-- Per-command timeout: 30 s. Long commands block subsequent plugin ops.
-- External device-side changes are not watched — Ctrl+R to refresh.
-- Sort mode resets on plugin close (standard far2l behavior).
+From the repository root, use a configured far2l build tree. Replace `_build` with its actual path.
 
-## Troubleshooting
+```sh
+cmake --build _build --target adb
+```
 
-| Symptom | Check |
-|---|---|
-| No devices found | `adb devices`; USB debugging enabled; RSA fingerprint accepted |
-| Permission denied | Some paths require root — try `adb root` (dev images only) |
-| Slow transfers | Prefer USB 3.0 over Wi-Fi; many small files transfer slower than few large |
-| `adb not found` | Install platform-tools and verify with `adb version` |
-| Plugin hangs | 30 s timeout will release; otherwise reopen the plugin |
+The module is `Plugins/adb/plug/adb.far-plug-wide` relative to the build's install tree. On macOS look inside `install/far2l.app/Contents/MacOS/`. On Linux and BSD start at `install/`. Keep the whole `adb/` directory together so the module can find its resources. Restart far2l after installation. See the [far2l build guide](../../README.md) for platform prerequisites.
 
-## Debug logging
+An explicit `-DADB=OFF` at configure time omits this target. English and Russian help and messages live under [configs/plug](configs/plug/). Debug builds use `adb_plugin.log`.
 
-Debug builds (`-DCMAKE_BUILD_TYPE=Debug`) write `adb_plugin.log` next to the plugin. Release builds compile out `DBG()` entirely.
+Run the offline checks from the repository root. They exercise child process status, shell time limits, failed replacements and pulls using temporary files.
 
-## License
+```sh
+python3 -B plugins/adb/tests/pty_status.py
+python3 -B plugins/adb/tests/shell_deadline.py
+python3 -B plugins/adb/tests/replacement.py
+python3 -B plugins/adb/tests/pull.py
+```
 
-Part of [far2l](https://github.com/elfmz/far2l). GPLv2.
+For USB behavior, use a disposable folder on an explicitly selected test device. See [test notes](tests/README.md) and the [project license](../../LICENSE.txt).

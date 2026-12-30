@@ -1,72 +1,52 @@
-# Memo Plugin for Far2l
+# Memo for far2l
 
-A multi-page scratchpad/memo plugin for Far2l.  
-10 independent memo pages, always at your fingertips.
+Open **F11 → Memo** to keep ten pages of plain text in the current far2l profile. Switch between notes without choosing a filename. Use **F2** when you want a separate text file.
 
-## Features
+## Controls
 
-### 10 Independent Memo Pages
-- 10 separate memo pages, switched via keyboard shortcuts `Ctrl+1`–`0` / `Alt+1`–`0` or by **clicking the `[1]`–`[0]` UI buttons with the mouse**.
-- **Dynamic UI:** Dialog size adapts to your terminal, with a safe 75x20 minimum.
-- **Robust Paths:** Full UTF-8 support for home directory and file exports.
-- **Tabbed Interface:** Visually switch between your memos directly using the dialog buttons.
+| Key or button | Action |
+| --- | --- |
+| Ctrl+1 through Ctrl+9, Ctrl+0 | Switch pages. Zero selects the tenth page. |
+| Alt+1 through Alt+0 or the numbered buttons | Select the same pages when the terminal intercepts Ctrl+digits |
+| F2 · Save | Export the current text to a path you choose |
+| F9 · Config | Enable Memo or change its global shortcut |
+| Esc | Save changes and close. Reopening Memo restores the last page. |
 
-### Keyboard & UI Buttons
+### Saving and exporting
 
-| Key / Button | Action |
-|--------------|--------|
-| `Ctrl+1`–`9`, `0` / `[1]`–`[0]` | Switch to page 1–9, 10 |
-| `Alt+1`–`9`, `0` | Same as Ctrl (alternative modifier) |
-| `Esc` | Close and auto-save |
-| `F2` / `[F2 Save]` | Export current memo to an external file |
-| `F9` / `[F9 Config]` | Open plugin configuration dialog |
+Memo writes changed text when you switch pages or close the dialog. If a write fails, the dialog stays open with your edits. If the next page cannot be read, Memo keeps the current page visible. Export to a fresh path before resolving a permissions problem or a conflicting change from another session.
 
-### Auto-Save & State
-- Content is saved automatically when switching pages or closing the dialog, **but overwrites the file only if there are real changes**.
-- Last active page is remembered across sessions.
+**F2** suggests a name such as `memo-01.txt`. A path starting with `~/` uses your home directory. Shell variables and `~otheruser` are literal. Existing files require confirmation. Exporting a copy leaves the active page in the profile.
 
-### Configuration
-Available via `F11` → `Plugins` → `Configure` → `Memo` or by clicking the `[F9 Config]` button inside the memo editor.
-- **Enable Memo Plugin:** Enable/disable the plugin functionality.
-- **Enable Ctrl+Alt+S hotkey:** Automatically registers `Ctrl+Alt+S` as a global hotkey in `settings/key_macros.ini`.
+### Shortcut conflicts
 
-## Global Hotkey (Ctrl+Alt+S)
+With the shortcut enabled, **Ctrl+Alt+S** opens Memo through the common macro `callplugin(0x4D454D4F)`. If another macro already owns the shortcut at startup, Memo leaves it in place and disables its own binding. Open Memo from the menu and review **F9** before enabling it again.
 
-The plugin can automatically manage its own `Ctrl+Alt+S` binding.
-- **Auto-Registration:** Enabling the hotkey in settings adds `callplugin(0x4D454D4F)` to your global macros.
-- **Migration:** Plugin-owned legacy `Ctrl+S` and `Ctrl+Shift+S` bindings are removed during hotkey updates so only `Ctrl+Alt+S` stays active.
-- **Editor Safety:** The plugin may interact cleanly depending on the active Far dialog state, avoiding conflicts with normal editor contexts.
+The binding lives in `settings/key_macros.ini`. Memo backs up the macro file before replacing another binding and removes its own older Ctrl+S or Ctrl+Shift+S assignments during migration. The plugin ID is `0x4D454D4F`.
 
-The plugin's SysID is `0x4D454D4F` ('MEMO').
+## Where notes are stored
 
-## Storage
+Look in `plugins/memo/` under the active far2l configuration directory, usually `~/.config/far2l/plugins/memo/`.
 
-Default location: `plugins/memo/` inside far2l config directory
-(usually `~/.config/far2l/plugins/memo/`)
+| File | Contents |
+| --- | --- |
+| `memo-01.txt` through `memo-09.txt`, then `memo-00.txt` | UTF-8 page text |
+| `state.ini` | Last page, plugin enablement and shortcut preference |
 
-| File | Purpose |
-|------|---------|
-| `memo-01.txt` … `memo-09.txt`, `memo-00.txt` | Page content (UTF-8) |
-| `state.ini` | `LastMemo`, `Enabled`, `HotkeyEnabled` |
-| `debug.log` | Debug build only (`DEBUG` builds only) |
+If notes appear to be missing, check which far2l profile you opened before creating replacement files. Notes are plain text. Keep credentials elsewhere.
 
-## Plugin API
+## Build and test
 
-| Function | Purpose |
-|----------|---------|
-| `OpenPluginW` | Entry point to open the Memo editor dialog. |
-| `ConfigureW` | Configuration dialog with hotkey and state management. |
-| `SetStartupInfoW` | Initialization and automatic macro registration. |
+From the repository root, use a configured far2l build tree. Replace `_build` with its actual path.
 
-## Building
-
-```bash
-cmake --build /path/to/far2l-adb --target memo
+```sh
+cmake --build _build --target memo
 ```
 
-Output: `Plugins/memo/plug/memo.far-plug-wide`  
-Language files and `key_macros.ini` template are copied automatically.
+The module is `Plugins/memo/plug/memo.far-plug-wide` relative to the build's install tree. On macOS look inside `install/far2l.app/Contents/MacOS/`. On Linux and BSD start at `install/`. Keep the whole `memo/` directory together so the module can find its resources. Restart far2l after installation. See the [far2l build guide](../../README.md) for platform prerequisites.
 
-## License
+The build copies [English and Russian strings](lang/) with the module. Macro registration happens at runtime in [memo.cpp](src/memo.cpp). Set `-DMEMO=OFF` at configuration time to omit the plugin.
 
-Part of the [far2l-adb](https://github.com/stpork/far2l-adb) project. Same license as [far2l](https://github.com/elfmz/far2l).
+Run `python3 -B plugins/memo/tests/save.py` from the repository root for save and conflict regressions. For a manual check use a scratch far2l profile, edit pages 1 and 0, export to a new path and reopen the dialog. Confirm the last page and both texts survive.
+
+[Project license](../../LICENSE.txt)

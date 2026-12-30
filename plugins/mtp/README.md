@@ -1,104 +1,70 @@
-# far2l MTP plugin — version 1.0
+# MTP panel for far2l
 
-Browse and manage files on MTP-class devices (Android, cameras, media players) over USB.
+Use a USB cable to browse files on phones, cameras and media players. The panel works through libmtp. Android USB debugging is unnecessary. Use [ADB](../adb/README.md) if you also need a device shell.
 
-## Features
+## Open a storage volume
 
-- Auto-detect connected MTP devices; enumerate manufacturer, product, serial
-- Two-level navigation: device → storage → folders/files
-- F3/F5/F6/F7/F8 — view, copy, move, mkdir, delete (progress + Esc-abort)
-- Shared progress dialog with byte and total bars; debounced repaints
-- Overwrite dialog — `Overwrite` / `Skip` / `Newer` (mtime gate) / `Rename` (auto `name(2)`) / `Cancel`; `Remember choice` checkbox makes the action sticky for the batch; `New` / `Existing` rows show size + mtime and open the corresponding file in the viewer when clicked
-- Cross-panel F5/F6 between two MTP panels on the same device uses libmtp's `Copy_Object` / `Move_Object` directly — no host roundtrip; transparent fallback to host-mediated `download → upload` if the responder rejects
-- Unified destination prompt for Shift+F5 / Shift+F6 / cross-panel F5 / F6 — accepts a basename, relative path (`./sub/`, `../`), or storage-relative path (`Internal/Temp/foo`)
-- Capability-driven (no vendor/product tables): plugin queries `Check_Capability` + `Get_Supported_Filetypes` per session and routes uploads to a filetype the device accepts (Sony Xperia rejects `Undefined`; the plugin picks a neutral advertised type instead)
-- Galaxy "blank-filename for new objects" quirk patched via a session-wide `{handle: name}` cache
+1. Unlock the device and select **File transfer (MTP)**. Accept the access prompt if one appears. Close other applications using the USB device.
+2. Open **Alt+F1** or **Alt+F2**, select **MTP**, then choose the device.
+3. Choose a volume, such as internal storage or an SD card. A device with one volume opens directly into its files.
+4. To open the same device on the opposite side, use **Other panel** in the drive menu and select its suggested path.
 
-## Build
+A connected device with no files may still be waiting for approval. Unlock it and reopen the panel before attempting an upload. On Linux, check the USB permissions and udev rules supplied by your distribution. The required group varies by system.
 
-From the far2l build directory:
+On macOS, Image Capture can hold the device exclusively. By default the plugin leaves camera processes and preferences alone. The opt-in `MTP_ALLOW_ICDD_BYPASS=1` temporarily changes automatic launch and forcibly restarts camera services. It can interrupt other sessions. The plugin restores the preference after the connection attempt. `MTP_NO_ICDD_BYPASS=1` takes precedence.
 
-```bash
-cmake --build . --target mtp
+## Transfers
+
+| Key | Operation |
+| --- | --- |
+| Enter / `..` | Open an item or move up toward the storage and device lists |
+| F3 | View a temporary local copy |
+| F5 / F6 | Copy or move between panels |
+| Shift+F5 | Duplicate or copy to another folder on the device |
+| Shift+F6 | Rename or relocate on the device |
+| F7 / F8 | Create a directory or delete the selection |
+| Esc | Request cancellation |
+| F1 / F10 | Show help or close the panel |
+
+The destination can be a new name, a relative path such as `./sub/` or `../`, or a path starting with the volume name, such as `Internal/Temp/report.pdf`. Use the name displayed by your device.
+
+For two panels on the same device, the plugin asks the device to copy or move the object. If the device rejects that operation, a download followed by an upload may be necessary. Allow enough space on the computer for this fallback. The plugin checks device capabilities and supported file types for each session.
+
+### Existing files
+
+- **Newer** replaces a file only when both dates are known and the source is newer. A missing date skips that conflict. **Overwrite** explicitly replaces it.
+- **Rename** chooses a free name. **Skip** keeps the existing item. **Remember choice** applies to the batch. Use the incoming and existing file rows to view the two versions.
+- A failed or cancelled download should leave the old local file intact. If the device disconnects during replacement, reconnect and inspect the source, destination and any recovery copy before retrying.
+- **F6** refuses to upload and remove a local file with multiple hard links, including one in a selected folder. Use **F5** to keep the original link structure.
+
+## Build and dependencies
+
+From the repository root, use a configured far2l build tree. Replace `_build` with its actual path.
+
+```sh
+cmake --build _build --target mtp
 ```
 
-Output: `install/Plugins/mtp/plug/mtp.far-plug-wide` plus language and help files.
+The module is `Plugins/mtp/plug/mtp.far-plug-wide` relative to the build's install tree. On macOS look inside `install/far2l.app/Contents/MacOS/`. On Linux and BSD start at `install/`. Keep the whole `mtp/` directory together so the module can find its resources. Restart far2l after installation. See the [far2l build guide](../../README.md) for platform prerequisites.
 
-### Library linkage
+| CMake setting | Default | Effect |
+| --- | --- | --- |
+| `MTP` | Enabled | Set `-DMTP=OFF` to skip the plugin. |
+| `MTP_SYSTEM_LIBUSB` | `ON` | Find libusb via pkg-config. The vendored 1.0.30 backend is available on macOS and Linux. |
+| `MTP_SYSTEM_LIBMTP` | `OFF` | Build the bundled libmtp 1.1.23. System libmtp requires system libusb and uses per-handle enumeration. |
 
-[libmtp](https://libmtp.sourceforge.io/) 1.1.23 and [libusb](https://libusb.info) 1.0.30 are vendored under `mtp/libmtp/` and `mtp/libusb/` (refresh: `mtp/libusb/VENDORING.md`).
+If CMake skips the target, inspect the configure warning. On Debian or Ubuntu the default build needs `libusb-1.0-0-dev` and pkg-config. A system libmtp build also needs `libmtp-dev`. See [USB vendoring notes](libusb/VENDORING.md).
 
-| Flag | Default | Effect |
-|---|---|---|
-| `-DMTP_SYSTEM_LIBUSB` | `ON` | `ON` → link system `libusb-1.0` (Debian/Ubuntu policy); `OFF` → vendored static |
-| `-DMTP_SYSTEM_LIBMTP` | `OFF` | `ON` → link system `libmtp`; disables the fast depth-1 listing (libmtp's internal PTP symbols are hidden by `libmtp.sym`), enumeration falls back to per-handle |
-| `-DMTP=NO` | — | skip plugin |
+## Verification and logs
 
-Missing pkg-config libs → plugin is skipped with a `WARNING` ("install `libusb-1.0-0-dev`" / "install `libmtp-dev`"). `MTP_SYSTEM_LIBMTP=ON` requires `MTP_SYSTEM_LIBUSB=ON` (otherwise two libusb instances in one process).
+Run these checks from the repository root. They cover replacement, cancellation and planning without touching a phone.
 
-## Install
+```sh
+python3 -B plugins/mtp/tests/transfers.py
+python3 -B plugins/mtp/tests/download.py
+python3 -B plugins/mtp/tests/plan.py
+```
 
-Copy `install/Plugins/mtp/` into far2l's Plugins folder:
+[Device checks](tests/) require a separate test device and disposable files. Debug builds can produce `mtp.log` and `mtp_libmtp.log`. To investigate a protocol failure, enable `MTP_LIBMTP_DEBUG=usb,ptp` for one run and remove device identifiers and personal filenames before sharing a trace.
 
-- macOS: `/Applications/far2l.app/Contents/MacOS/Plugins/`
-- Linux (system): `/usr/lib/far2l/Plugins/`
-- Linux (user): `~/.local/lib/far2l/Plugins/`
-
-Restart far2l. The plugin appears in **Alt+F1 / Alt+F2 → MTP**.
-
-## Prerequisites
-
-### Linux
-
-User must be in the `plugdev` group (or equivalent) for non-root USB access. If `libmtp` is installed system-wide, its udev rules cover MTP/PTP device permissions; otherwise copy a ruleset from upstream libmtp's `udev-rules/` (also vendored under `mtp/libmtp/`).
-
-Hotplug events use the kernel netlink uevent socket (libusb built with `--disable-udev` semantics) — no libudev dependency.
-
-### macOS
-
-The system `icdd` (Image Capture daemon) and `ptpcamerad` claim MTP-class devices on plug-in with `kIOUSBExclusiveAccess`, blocking libmtp's open. Normal connections leave Image Capture preferences and processes alone.
-
-Set MTP_ALLOW_ICDD_BYPASS=1 only if you consent to temporarily disabling automatic launch for the device and forcibly restarting icdd, mscamerad-xpc and ptpcamerad. This can interrupt other camera sessions. The plugin restores the preference on return from the connection attempt. MTP_NO_ICDD_BYPASS=1 overrides this opt-in.
-
-### Device
-
-Connect via USB, unlock the device, switch USB mode to **File transfer (MTP)**. Some devices show an "Allow file transfer" prompt the first time — accept it. Until accepted, listings may be empty and uploads may fail with `0x2002`; the plugin's `Get_Storage` retry loop covers the few seconds before the user taps.
-
-## Usage
-
-1. Open from **Alt+F1 / Alt+F2 → MTP**.
-2. Pick a device, press Enter — opens the storage list (single-storage devices skip this and jump straight to the file view).
-3. Navigate folders, copy/move/delete with standard keys.
-4. **Shift+F5** in-place copy: prompts for a new name with the full storage path prefilled; multi-select auto-suffixes `.copy`.
-5. **Shift+F6** rename: same prompt; type `../` or `./sub/` to also move.
-6. **Cross-panel F5/F6** between two MTP panels on the same device uses `Copy_Object` / `Move_Object` directly — no host roundtrip.
-7. **Drives menu** (Alt+F1 / Alt+F2 → "Other panel" entry) — when one panel is already on MTP, picking the suggested `{/Storage/Path}` on the other panel adopts the same device automatically and navigates to that path; no need to re-pick the device.
-
-### Moving files from the computer to a device
-
-F6 rejects a local file with multiple hard links. If a folder contains one, F6 rejects that folder before uploading or deleting its contents. This also applies when the other link is outside the selection. Use F5 to copy the contents and keep the original links on the computer.
-
-With **Newer**, the source must have a later timestamp and both timestamps must be known. An unknown date skips the conflict, including when renaming a file in its current folder. Use **Overwrite** to replace it explicitly.
-
-## Key bindings
-
-| Key | Action |
-|---|---|
-| Enter | Enter directory / connect to device |
-| `..` | Up; on storage root → device selector; on selector → close plugin |
-| F3 | View file (downloaded to temp, chmod 0644) |
-| F5 / F6 | Copy / Move (host↔device or same-device) |
-| Shift+F5 | In-place copy with prompt (rename or relocate) |
-| Shift+F6 | Rename / move with prompt |
-| F7 | Make directory |
-| F8 | Delete |
-| Esc | Abort current transfer |
-| F10 | Close plugin |
-
-## Localization
-
-All user-visible strings (panel titles, column headers, dialog titles, buttons, progress labels, error pop-ups, confirmations) go through `GetMsg()` and ship in English (`mtpEng.lng`) and Russian (`mtpRus.lng`); the active language follows far2l's UI language. Help files (`.hlf`) are also localized — pressing **F1** in the plugin shows Russian help under Russian far2l. To add a language: copy `mtpEng.lng` to `mtp<XX>.lng`, translate the strings, keep the line order; same for the `.hlf`.
-
-## Diagnostics
-
-Plugin-side logs (`mtp.log`) and libmtp wire traces (`mtp_libmtp.log`) land next to the plugin binary. In Debug builds (`-DCMAKE_BUILD_TYPE=Debug`) both files are written by default with USB+PTP traces. In Release builds nothing is logged — set `MTP_LIBMTP_DEBUG=usb,ptp` (or `all`, `data`, etc.) before launching far2l to enable.
+[English and Russian resources](configs/plug/) · [Project license](../../LICENSE.txt)
