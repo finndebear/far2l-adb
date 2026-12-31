@@ -43,10 +43,13 @@ bool DizList::Read(const wchar_t*,const wchar_t*,bool){
     Modified=false;
     return true;
 }
-bool DizList::Write(const wchar_t*,const wchar_t*){
+bool DizList::Write(const wchar_t*,const wchar_t*,bool repair){
+    if(!Modified)return true;
+    if(!DizCount)assert(repair);
     if(failWrite)return false;
     if(failPartial){
-        disk[1].insert(16384,7,L'x');
+        if(disk.size()==1)disk[0]=L"partial BOM";
+        else disk[1].insert(16384,7,L'x');
         PartialWrite=true;
         return false;
     }
@@ -110,6 +113,12 @@ int main(){
     untouched=true;
     assert(a.AddDizText(L"d",L"added") && a.Flush(L"/same"));
     assert((disk==Entries{large,L"c keep",L"a replacement",L"d added"}));
+    disk={L"last record"};
+    assert(a.Read(L"/same") && a.DeleteDiz(L"last"));
+    failPartial=true;
+    assert(!a.Flush(L"/same") && disk==Entries{L"partial BOM"});
+    failPartial=false;
+    assert(a.Flush(L"/same") && disk.empty() && !a.Modified);
 }
 ''')
 

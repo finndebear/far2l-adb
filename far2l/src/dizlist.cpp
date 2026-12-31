@@ -378,6 +378,8 @@ bool DizList::Flush(const wchar_t *Path, const wchar_t *DizName)
 			}
 			latest.strDizFileName = strDizFileName;
 			latest.OrigCodePage = OrigCodePage;
+			// Even a zero-record image needs to repair a partially written BOM.
+			latest.Modified = true;
 			for (const auto &line : FailedWrite)
 				if (!latest.AddRecord(line.c_str())) return DizWriteError(Path);
 		} else if (!latest.Read(Path, nullptr, true)) {
@@ -428,7 +430,7 @@ bool DizList::Flush(const wchar_t *Path, const wchar_t *DizName)
 			errno = ESTALE;
 			return DizWriteError(Path);
 		}
-		if (!latest.Write(Path, nullptr)) {
+		if (!latest.Write(Path, nullptr, PartialWrite)) {
 			if (latest.PartialWrite) {
 				PartialWrite = true;
 				PartialVersion = latest.PartialVersion;
@@ -454,7 +456,7 @@ bool DizList::Flush(const wchar_t *Path, const wchar_t *DizName)
 	});
 }
 
-bool DizList::Write(const wchar_t *Path, const wchar_t *DizName)
+bool DizList::Write(const wchar_t *Path, const wchar_t *DizName, bool repair)
 {
 	if (!Modified)
 		return true;
@@ -495,7 +497,7 @@ bool DizList::Write(const wchar_t *Path, const wchar_t *DizName)
 	bool AnyError = false;
 
 	bool EmptyDiz = true;
-	if (DizCount) {
+	if (DizCount || repair) {
 		File DizFile;
 		if (!DizFile.AdoptLocalDescriptor(destination.Open(strDizFileName.GetMB(),
 				FileAttr == INVALID_FILE_ATTRIBUTES)))
@@ -532,7 +534,7 @@ bool DizList::Write(const wchar_t *Path, const wchar_t *DizName)
 		if (!DizFile.Close()) AnyError = true;
 	}
 
-	if (AnyError || ((!EmptyDiz || destination.InPlace()) && !destination.Publish())) {
+	if (AnyError || ((repair || !EmptyDiz || destination.InPlace()) && !destination.Publish())) {
 		PartialWrite = destination.Partial();
 		PartialVersion = destination.PartialVersion();
 		return DizWriteError(strDizFileName, destination.RecoveryPath());
@@ -542,7 +544,8 @@ bool DizList::Write(const wchar_t *Path, const wchar_t *DizName)
 			FileAttr = FILE_ATTRIBUTE_ARCHIVE | (Opt.Diz.SetHidden ? FILE_ATTRIBUTE_HIDDEN : 0);
 		}
 		apiSetFileAttributes(strDizFileName, FileAttr);
-	} else if (!destination.InPlace() && FileAttr != INVALID_FILE_ATTRIBUTES && !apiDeleteFile(strDizFileName)) {
+	} else if (!repair && !destination.InPlace() && FileAttr != INVALID_FILE_ATTRIBUTES
+			&& !apiDeleteFile(strDizFileName)) {
 		return DizWriteError(strDizFileName);
 	}
 

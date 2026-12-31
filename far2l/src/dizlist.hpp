@@ -77,7 +77,7 @@ private:
 	int GetDizPos(const wchar_t *Name, int *TextPos);
 	int GetDizPosEx(const wchar_t *Name, int *TextPos);
 	bool AddRecord(const wchar_t *DizText);
-	bool Write(const wchar_t *Path, const wchar_t *DizName);
+	bool Write(const wchar_t *Path, const wchar_t *DizName, bool repair = false);
 
 public:
 	DizList();

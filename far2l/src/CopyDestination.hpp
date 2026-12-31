@@ -7,12 +7,41 @@
 #include <string>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <vector>
 
 #include "RandomString.h"
 #include "sudo.h"
 #include "ScopeHelpers.h"
 #include "CopyMetadata.hpp"
 #include "NativeFileOperations.hpp"
+
+// A user may still own a file after leaving its group. Replacing the inode
+// would then require a group change that even the file owner cannot make.
+inline bool CanPreserveCopyOwnership(const struct stat &file, const std::string &path)
+{
+	const auto user = geteuid();
+	if (!user) return true;
+	if (user != file.st_uid) return false;
+	if (getegid() == file.st_gid) return true;
+	// No group change is needed if the stage and its file inherit this GID.
+	const auto slash = path.rfind('/');
+	const auto parent = slash == std::string::npos ? "." : path.substr(0, slash + 1);
+	struct stat dir{};
+	if (stat(parent.c_str(), &dir) == 0 && dir.st_gid == file.st_gid) {
+#ifdef __APPLE__
+		return true;
+#else
+		if (dir.st_mode & S_ISGID) return true;
+#endif
+	}
+	const int count = getgroups(0, nullptr);
+	if (count <= 0) return false;
+	std::vector<gid_t> groups(count);
+	const int actual = getgroups(count, groups.data());
+	for (int i = 0; i < actual; ++i)
+		if (groups[i] == file.st_gid) return true;
+	return false;
+}
 
 // Prefer staged replacement. A shared inode or a file we may write but cannot
 // replace needs an identity-checked update through the existing descriptor.
@@ -119,7 +148,7 @@ public:
 		const auto parent = slash == std::string::npos ? "." : path.substr(0, slash + 1);
 		// If staging needs extra privileges, the normal WinPort open can ask
 		// for elevation. BeginOverwrite validates the returned fd before truncate.
-		_overwrite_in_place = dst.st_nlink > 1 || (geteuid() != 0 && dst.st_uid != geteuid())
+		_overwrite_in_place = dst.st_nlink > 1 || !CanPreserveCopyOwnership(dst, path)
 				|| access(path.c_str(), R_OK) != 0 || access(parent.c_str(), W_OK | X_OK) != 0;
 		if (_overwrite_in_place || Stage(path, dst)) return true;
 		_overwrite_in_place = errno == EACCES || errno == EPERM;
@@ -341,7 +370,7 @@ public:
 			_path = resolved;
 			if (sdc_lstat(_path.c_str(), &_original) || !S_ISREG(_original.st_mode)) return -1;
 		}
-		if (!allowInPlace || _new || (_original.st_nlink == 1 && _original.st_uid == geteuid())) {
+		if (!allowInPlace || _new || (_original.st_nlink == 1 && CanPreserveCopyOwnership(_original, _path))) {
 			if (_stage.Stage(_path, _original)) return _stage.OpenStage(_new ? 0644 : 0600);
 			if (!allowInPlace || (errno != EACCES && errno != EPERM && errno != EROFS)) return -1;
 		}

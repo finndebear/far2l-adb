@@ -70,7 +70,12 @@ int sdc_fchmod(int fd, mode_t mode) {
 }
 FDScope::~FDScope() { if (Valid()) close(Detach()); }
 int sdc_stat(const char* p, struct stat* st) { return stat(p, st); }
-int sdc_lstat(const char* p, struct stat* st) { return lstat(p, st); }
+static bool formerGroup=false;
+int sdc_lstat(const char* p, struct stat* st) {
+    int rc=lstat(p,st);
+    if(!rc && formerGroup) st->st_gid=static_cast<gid_t>(-2);
+    return rc;
+}
 char *sdc_realpath(const char* p,char* out) {return realpath(p,out);}
 int sdc_unlink(const char* p) { return unlink(p); }
 int sdc_rmdir(const char* p) { return rmdir(p); }
@@ -181,6 +186,16 @@ int main(int argc, char** argv) {
         std::ofstream("locked/file")<<"old";
         assert(!chmod("locked",0500));
         assert(!mkdir("scratch",0700));
+        std::ofstream("former")<<"old";
+        formerGroup=true;
+        overwrite("former");
+        {
+            SaveDestination d;
+            int fd=d.Open("former",false);
+            assert(fd>=0 && d.InPlace() && write(fd,"group",5)==5 && !close(fd));
+            assert(d.Publish() && Read("former")=="group");
+        }
+        formerGroup=false;
         {
             SaveDestination d;
             int fd=d.Open("locked/file",false);

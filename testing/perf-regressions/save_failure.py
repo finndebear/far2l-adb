@@ -105,7 +105,7 @@ bool write_diz(bool deleted=false){
     std::vector<std::wstring> Changes;
     struct{struct{bool SaveInUTF=false,AnsiByDefault=false,SetHidden=false;} Diz;} Opt;
     struct{bool Deleted;int DizLength;const wchar_t* DizText;} DizData[]={{deleted,3,L"new"}};
-    int DizCount=1;
+    int DizCount=1;bool repair=false;
 ''' + descriptions + r'''
 std::string read_file(const char* name){
     std::ifstream in(name);return {std::istreambuf_iterator<char>(in),{}};
