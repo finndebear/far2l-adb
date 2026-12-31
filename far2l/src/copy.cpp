@@ -3742,6 +3742,7 @@ static bool SameNamedSource(const char *path, const struct stat &entry, const st
 int ShellCopy::DeleteAfterMove(const wchar_t *Name, DWORD Attr)
 {
 	const auto verified = std::exchange(MoveBeforeDelete, std::nullopt);
+	if (ProgressState.Progress->Cancelled()) return COPY_CANCEL;
 	if (Attr & FILE_ATTRIBUTE_READONLY) {
 		int MsgCode;
 
@@ -3789,7 +3790,7 @@ int ShellCopy::DeleteAfterMove(const wchar_t *Name, DWORD Attr)
 	TemporaryMakeWritable tmw(Name, verified.has_value());
 
 	for (;;) {
-		if (!verify())
+		if (!verify() || ProgressState.Progress->Cancelled())
 			return COPY_CANCEL;
 		// POSIX cannot atomically verify a second pathname and unlink this one.
 		if ((Attr & FILE_ATTRIBUTE_DIRECTORY) ? apiRemoveDirectory(Name) : apiDeleteFile(Name))
@@ -4583,12 +4584,13 @@ int ShellCopy::ShellCopyFile(const wchar_t *SrcName, const FAR_FIND_DATA_EX &Src
 				Append != 0, Resume != 0, CopyBuffer, Flags, ProgressState, TakeSource, resumeTarget).Do(copyResumeAccessMode);
 		if (ProgressState.Progress->Cancelled()) return COPY_CANCEL;
 		if (Flags.MOVE && !MoveBeforeDelete) return COPY_CANCEL;
+		const auto cancelled = [this] { return ProgressState.Progress->Cancelled(); };
 		if (!destination.PublishFile(strDestName.GetMB(), Flags.COPYACCESSMODE, Flags.COPYXATTR,
-				MoveBeforeDelete ? &MoveBeforeDelete->Target : nullptr))
-			return COPY_FAILURE;
+				MoveBeforeDelete ? &MoveBeforeDelete->Target : nullptr, cancelled))
+			return cancelled() ? COPY_CANCEL : COPY_FAILURE;
 		if (MoveBeforeDelete && destination.Staged() && !MoveBeforeDelete->RefreshPublishedTarget())
 			return COPY_CANCEL;
-		return COPY_SUCCESS;
+		return cancelled() ? COPY_CANCEL : COPY_SUCCESS;
 	} catch (ErrnoSaver &) {
 	}
 

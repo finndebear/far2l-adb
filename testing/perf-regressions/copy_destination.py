@@ -194,7 +194,7 @@ int main(int argc, char** argv) {
     assert(!stat("dest",&identity));
     assert(!symlink("missing-fallback","dangling-fallback"));
     noLinks=true;
-    for(int fault:{1,2,0}){
+    for(int fault:{1,2,3,0}){
         CopyDestination d;
         assert(d.Prepare("source","dangling-fallback",false));
         int fd=d.OpenStage(0600);
@@ -212,6 +212,15 @@ int main(int argc, char** argv) {
             assert(!d.PublishFile("dangling-fallback",false,false) && errno==ENOSPC);
             failAfter=-1;
             assert(access("missing-fallback",F_OK) && errno==ENOENT);
+        }else if(fault==3){
+            // Cancel during a short write, before the next write could fail.
+            failAfter=1;
+            const auto cancelled=[] {return failAfter==0;};
+            assert(!d.PublishFile("dangling-fallback",false,false,&version,cancelled));
+            assert(errno==ECANCELED && cancelled());
+            failAfter=-1;
+            assert(access("missing-fallback",F_OK) && errno==ENOENT);
+            assert(Read("source")=="source");
         }else{
             assert(d.PublishFile("dangling-fallback",false,false,&version));
             struct stat published{};

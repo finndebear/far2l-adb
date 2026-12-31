@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <cerrno>
 #include <fcntl.h>
+#include <functional>
 #include <limits.h>
 #include <string>
 #include <sys/stat.h>
@@ -347,16 +348,24 @@ public:
 		return false;
 	}
 
-	static bool CopyContents(int input, int output, bool &partial)
+	static bool CopyContents(int input, int output, bool &partial, const std::function<bool()> &cancelled = {})
 	{
 		off_t size = 0;
 		char block[16384];
 		for (;;) {
+			if (cancelled && cancelled()) {
+				errno = ECANCELED;
+				return false;
+			}
 			ssize_t n = read(input, block, sizeof(block));
 			if (n < 0 && errno == EINTR) continue;
 			if (n < 0) return false;
 			if (!n) break;
 			for (ssize_t pos = 0; pos < n;) {
+				if (cancelled && cancelled()) {
+					errno = ECANCELED;
+					return false;
+				}
 				const ssize_t written = write(output, block + pos, n - pos);
 				if (written < 0 && errno == EINTR) continue;
 				if (written <= 0) {
@@ -379,7 +388,8 @@ public:
 private:
 	// No exclusive rename or hard links. Only write a file that we created
 	// through the held parent, and never unlink a competing directory entry.
-	bool CopyNewTarget(const std::string &destination, int input, const struct stat &staged, struct stat *move_target)
+	bool CopyNewTarget(const std::string &destination, int input, const struct stat &staged,
+			struct stat *move_target, const std::function<bool()> &cancelled)
 	{
 		struct stat source{};
 		if (fstat(input, &source)) return false;
@@ -394,7 +404,7 @@ private:
 			if (errno != EINTR) return false;
 		bool partial = false;
 		auto transfer = [&]() {
-			if (!CopyContents(input, output, partial) || fstat(input, &source)) return false;
+			if (!CopyContents(input, output, partial, cancelled) || fstat(input, &source)) return false;
 			if (!SameCopyVersion(source, staged)) {
 				errno = ESTALE;
 				return false;
@@ -428,7 +438,8 @@ private:
 	}
 
 public:
-	bool PublishFile(const std::string &destination, bool copy_mode, bool copy_xattrs, struct stat *move_target = nullptr)
+	bool PublishFile(const std::string &destination, bool copy_mode, bool copy_xattrs,
+			struct stat *move_target = nullptr, const std::function<bool()> &cancelled = {})
 	{
 		if (!Staged()) return Publish(destination);
 		if (!_writer.Valid() || !SameStage()) {
@@ -451,7 +462,7 @@ public:
 			if (fstat(_writer, &staged)) return false;
 			bool can_copy;
 			if (PublishNew(input, can_copy)) return true;
-			return can_copy && CopyNewTarget(destination, input, staged, move_target);
+			return can_copy && CopyNewTarget(destination, input, staged, move_target, cancelled);
 		}
 		FDScope original(openat(_parent, _name.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
 		struct stat current{}, staged{};
