@@ -1241,8 +1241,13 @@ void ShellCopy::FinishDizMove(const FARString &source, const FARString &destinat
 	// A rename edits one description file. AddDizText already replaced
 	// the original record when the new spelling compares equal.
 	const auto *old = PointToName(source);
-	if (StrCmpI(old, PointToName(destination))) DestDiz.DeleteDiz(old);
-	if (!Background) PendingDizRenames.emplace_back(old);
+	const auto *target = PointToName(destination);
+	const bool distinct = StrCmpI(old, target) != 0;
+	if (distinct) DestDiz.DeleteDiz(old);
+	if (!Background) {
+		PendingDizRenames.emplace_back(old);
+		if (distinct) PendingDizRenames.emplace_back(target);
+	}
 }
 
 void ShellCopy::FlushDiz()

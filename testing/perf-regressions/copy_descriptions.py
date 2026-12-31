@@ -23,10 +23,14 @@ const wchar_t *PointToName(const FARString& s){return s.c_str()+(s.rfind(L'/')+1
 int StrCmpI(const wchar_t* a,const FARString &b){return wcscasecmp(a,b.c_str());}
 struct List{
     bool ok=true,saved=false,deleted=false,flushed=false,renamed=false;
+    bool replaced=false;
     bool Flush(const FARString&){flushed=true;return saved=ok;}
     void DeleteDiz(const FARString& name){assert(name==L"file");deleted=true;}
     void FlushDiz(){Flush(L"source");}
-    void DizRenameSaved(const FARString& name){assert(name==L"file");renamed=true;}
+    void DizRenameSaved(const FARString& name){
+        if(name==L"file")renamed=true;
+        else {assert(name==L"new");replaced=true;}
+    }
 };
 struct ShellCopy{
     std::vector<FARString> PendingDizDeletes,PendingDizRenames;
@@ -67,12 +71,13 @@ int main(){
         rename.FinishDizMove(name,rename.DizDestination(name));
         rename.DestDiz.ok=false;
         rename.FlushDiz();
-        assert(!rename.SourceDiz.renamed && !rename.SourceDiz.deleted);
+        assert(!rename.SourceDiz.renamed && !rename.SourceDiz.replaced && !rename.SourceDiz.deleted);
         rename.DestDiz.ok=true;
         rename.FinishDizMove(name,L"new");
         rename.FlushDiz();
         assert(rename.DestDiz.saved && rename.DestDiz.deleted && !rename.SourceDiz.deleted);
         assert(rename.SourceDiz.renamed==!background && !rename.SourceDiz.flushed);
+        assert(rename.SourceDiz.replaced==!background);
         for(const auto path:{L"source",L"alias",L"missing"}){
             ShellCopy filtered;
             filtered.strDestDizPath=FARString(path);
@@ -214,6 +219,16 @@ int main(){
     disk={L"OLD duplicate",L"keep original",L"new retained"};
     assert(!a.RenameSaved(L"old") && a.Flush(L"/same"));
     assert((disk==Entries{L"OLD duplicate",L"new retained",L"keep changed"}));
+    for(bool deletion:{false,true}){
+        disk={L"old moved",L"new replaced",L"keep original"};
+        assert(a.Read(L"/same"));
+        assert(deletion ? a.DeleteDiz(L"new") : a.AddDizText(L"new",L"stale"));
+        assert(a.DeleteDiz(L"keep"));
+        failWrite=true;assert(!a.Flush(L"/same"));failWrite=false;
+        disk={L"new moved",L"keep original"};
+        assert(!a.RenameSaved(L"old") && !a.RenameSaved(L"new"));
+        assert(a.Flush(L"/same") && disk==Entries{L"new moved"});
+    }
     disk={L"legacy old",L"c keep"};
     assert(a.Read(L"/same") && a.DeleteDiz(L"requested"));
     failWrite=true;assert(!a.Flush(L"/same"));
