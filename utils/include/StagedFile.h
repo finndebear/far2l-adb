@@ -74,6 +74,7 @@ public:
 
 	explicit operator bool() const { return !_path.empty(); }
 	const std::string &Path() const { return _path; }
+	int DirectoryFD() const { return _stage_fd; } // Borrowed until destruction.
 	const std::string &Directory() const { return _directory; }
 	bool RemoveApproved();
 	bool PublishedByCopy() const { return _copied; }
