@@ -157,8 +157,9 @@ def check_blank_times(executable, root, source, target):
         terminal.send(b"\x01")
         row, column = wait_position(terminal, b"lank")
         click(terminal, column, row)
+        previous_reads = terminal.panel_reads(source)
         terminal.send(b"\r")
-        terminal.wait_for(os.fsencode(source) + b"}")
+        terminal.wait_panel_refresh(source, previous_reads)
     result = item.stat()
     if (result.st_atime_ns, result.st_mtime_ns) != (access, modified):
         raise RuntimeError("blank timestamp fields changed the existing times")
