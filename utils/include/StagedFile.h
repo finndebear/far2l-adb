@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <functional>
 #include <string_view>
 #include <sys/stat.h>
 #include <cstdlib>
@@ -76,7 +77,9 @@ public:
 	const std::string &Directory() const { return _directory; }
 	bool RemoveApproved();
 	bool PublishedByCopy() const { return _copied; }
-	bool Publish(bool inherit_parent = false);
+	// A caller that can safely update the approved inode may handle a denied
+	// ownership change. The callback borrows the private staging directory fd.
+	bool Publish(bool inherit_parent = false, const std::function<bool(int)> &on_owner_denied = {});
 };
 
 bool IsLocalFileName(std::string_view name);
