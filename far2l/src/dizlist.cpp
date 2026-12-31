@@ -351,12 +351,7 @@ bool DizList::CanRepair() const
 {
 	struct stat current{};
 	if (sdc_stat(strDizFileName.GetMB().c_str(), &current)) return false;
-	return current.st_dev == PartialVersion.st_dev && current.st_ino == PartialVersion.st_ino
-		&& current.st_size == PartialVersion.st_size && current.st_mode == PartialVersion.st_mode
-		&& current.st_mtim.tv_sec == PartialVersion.st_mtim.tv_sec
-		&& current.st_mtim.tv_nsec == PartialVersion.st_mtim.tv_nsec
-		&& current.st_ctim.tv_sec == PartialVersion.st_ctim.tv_sec
-		&& current.st_ctim.tv_nsec == PartialVersion.st_ctim.tv_nsec;
+	return SameCopyVersion(current, PartialVersion);
 }
 
 bool DizList::Flush(const wchar_t *Path, const wchar_t *DizName)
@@ -377,6 +372,7 @@ bool DizList::Flush(const wchar_t *Path, const wchar_t *DizName)
 				return DizWriteError(Path);
 			}
 			latest.strDizFileName = strDizFileName;
+			latest.PartialVersion = PartialVersion;
 			latest.OrigCodePage = OrigCodePage;
 			// Even a zero-record image needs to repair a partially written BOM.
 			latest.Modified = true;
@@ -481,7 +477,8 @@ bool DizList::Write(const wchar_t *Path, const wchar_t *DizName, bool repair)
 	if (FileAttr != INVALID_FILE_ATTRIBUTES) {
 		if (FileAttr & FILE_ATTRIBUTE_READONLY) {
 			if (Opt.Diz.ROUpdate) {
-				if (apiSetFileAttributes(strDizFileName, FileAttr)) {
+				// Do not change the approved inode's ctime before a repair.
+				if (repair || apiSetFileAttributes(strDizFileName, FileAttr)) {
 					FileAttr^= FILE_ATTRIBUTE_READONLY;
 				}
 			}
@@ -500,7 +497,7 @@ bool DizList::Write(const wchar_t *Path, const wchar_t *DizName, bool repair)
 	if (DizCount || repair) {
 		File DizFile;
 		if (!DizFile.AdoptLocalDescriptor(destination.Open(strDizFileName.GetMB(),
-				FileAttr == INVALID_FILE_ATTRIBUTES)))
+				FileAttr == INVALID_FILE_ATTRIBUTES, repair ? &PartialVersion : nullptr)))
 			return DizWriteError(strDizFileName);
 		UINT CodePage = Opt.Diz.SaveInUTF ? CP_UTF8 : (Opt.Diz.AnsiByDefault ? CP_ACP : CP_OEMCP);
 

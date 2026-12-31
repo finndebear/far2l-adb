@@ -45,12 +45,14 @@ bool DizList::Read(const wchar_t*,const wchar_t*,bool){
 }
 bool DizList::Write(const wchar_t*,const wchar_t*,bool repair){
     if(!Modified)return true;
+    if(repair)assert(PartialVersion.st_size==7);
     if(!DizCount)assert(repair);
     if(failWrite)return false;
     if(failPartial){
         if(disk.size()==1)disk[0]=L"partial BOM";
         else disk[1].insert(16384,7,L'x');
         PartialWrite=true;
+        PartialVersion.st_size=7;
         return false;
     }
     disk.clear();

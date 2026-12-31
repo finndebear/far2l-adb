@@ -2004,7 +2004,7 @@ int FileEditor::SaveFile(const wchar_t *Name, int Ask, bool bSaveAs, int TextFor
 			{
 				File EditFile;
 				bool EditFileOpened = staged
-						? EditFile.AdoptLocalDescriptor(destination.Open(FARString(Name).GetMB(), NewFile, false))
+						? EditFile.AdoptLocalDescriptor(destination.Open(FARString(Name).GetMB(), NewFile, nullptr, false))
 						: EditFile.Open(Name, GENERIC_WRITE, FILE_SHARE_READ, nullptr,
 								OPEN_ALWAYS, FILE_ATTRIBUTE_ARCHIVE | FILE_FLAG_SEQUENTIAL_SCAN);
 				if (!staged && !EditFileOpened

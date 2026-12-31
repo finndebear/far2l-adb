@@ -15,6 +15,14 @@
 #include "CopyMetadata.hpp"
 #include "NativeFileOperations.hpp"
 
+inline bool SameCopyVersion(const struct stat &a, const struct stat &b)
+{
+	return a.st_dev == b.st_dev && a.st_ino == b.st_ino && a.st_nlink == b.st_nlink
+		&& a.st_size == b.st_size && a.st_mode == b.st_mode
+		&& a.st_mtim.tv_sec == b.st_mtim.tv_sec && a.st_mtim.tv_nsec == b.st_mtim.tv_nsec
+		&& a.st_ctim.tv_sec == b.st_ctim.tv_sec && a.st_ctim.tv_nsec == b.st_ctim.tv_nsec;
+}
+
 // A user may still own a file after leaving its group. Replacing the inode
 // would then require a group change that even the file owner cannot make.
 inline bool CanPreserveCopyOwnership(const struct stat &file, const std::string &path)
@@ -55,6 +63,7 @@ class CopyDestination
 	std::string _resolved;
 	struct stat _original{};
 	bool _overwrite_in_place = false;
+	bool _verify_version = false;
 
 	bool Matches(const struct stat &st) const
 	{
@@ -168,9 +177,10 @@ public:
 		return StillNamed(destination) && ftruncate(output, 0) == 0;
 	}
 
-	bool Stage(const std::string &destination, const struct stat &dst)
+	bool Stage(const std::string &destination, const struct stat &dst, bool verify_version = false)
 	{
 		_original = dst;
+		_verify_version = verify_version;
 		const auto slash = destination.rfind('/');
 		const auto parent = slash == std::string::npos ? "." : destination.substr(0, slash + 1);
 		_name = destination.substr(slash + 1);
@@ -229,6 +239,10 @@ public:
 		if (!_resolved.empty() && !StillNamed(destination)) return false;
 		struct stat current{};
 		if (fstatat(_parent, _name.c_str(), &current, AT_SYMLINK_NOFOLLOW)) return false;
+		if (_verify_version && !SameCopyVersion(current, _original)) {
+			errno = ESTALE;
+			return false;
+		}
 		if (!Matches(current) || current.st_nlink != _original.st_nlink) {
 			errno = EEXIST;
 			return false;
@@ -303,6 +317,7 @@ class SaveDestination
 	std::string _path, _temporary, _recovery;
 	struct stat _original{};
 	bool _new = false;
+	bool _repair = false;
 	bool _partial = false;
 	struct stat _partial_version{};
 
@@ -328,8 +343,9 @@ class SaveDestination
 			size+= n;
 		}
 		if (ftruncate(output, size)) return false;
-		_partial = false;
-		return !fsync(output);
+		// A repair must retain its new version even if only sync or close fails.
+		_partial = _repair;
+		return true;
 	}
 
 	bool CommitCopy(int input)
@@ -342,27 +358,33 @@ class SaveDestination
 				: sdc_open(_path.c_str(), flags));
 		struct stat current{};
 		if (!output.Valid() || fstat(output, &current)) return false;
-		if (!_new && (current.st_dev != _original.st_dev || current.st_ino != _original.st_ino)) {
+		if (_repair ? !SameCopyVersion(current, _original)
+				: !_new && (current.st_dev != _original.st_dev || current.st_ino != _original.st_ino)) {
 			errno = ESTALE;
 			return false;
 		}
 		const bool written = CopyContents(input, output);
 		int error = written ? 0 : errno;
 		if (_partial && fstat(output, &_partial_version)) _partial_version = {};
+		if (!error && fsync(output)) error = errno;
 		if (close(output.Detach()) && !error) error = errno;
 		struct stat named{};
 		const bool ours = !sdc_lstat(_path.c_str(), &named)
 				&& named.st_dev == current.st_dev && named.st_ino == current.st_ino;
-		if (!error && ours) return true;
+		if (!error && ours) {
+			_partial = false;
+			return true;
+		}
 		if (_new && ours && !sdc_unlink(_path.c_str())) _partial = false;
 		errno = error ? error : ESTALE;
 		return false;
 	}
 
 public:
-	int Open(const std::string &path, bool isNew, bool allowInPlace = true)
+	int Open(const std::string &path, bool isNew, const struct stat *repair = nullptr, bool allowInPlace = true)
 	{
 		_new = isNew;
+		_repair = repair != nullptr;
 		_path = path;
 		if (!_new) {
 			char resolved[PATH_MAX + 1];
@@ -370,8 +392,12 @@ public:
 			_path = resolved;
 			if (sdc_lstat(_path.c_str(), &_original) || !S_ISREG(_original.st_mode)) return -1;
 		}
+		if (repair && (_new || !SameCopyVersion(_original, *repair))) {
+			errno = ESTALE;
+			return -1;
+		}
 		if (!allowInPlace || _new || (_original.st_nlink == 1 && CanPreserveCopyOwnership(_original, _path))) {
-			if (_stage.Stage(_path, _original)) return _stage.OpenStage(_new ? 0644 : 0600);
+			if (_stage.Stage(_path, _original, _repair)) return _stage.OpenStage(_new ? 0644 : 0600);
 			if (!allowInPlace || (errno != EACCES && errno != EPERM && errno != EROFS)) return -1;
 		}
 		_temporary = InMyTemp();
@@ -383,7 +409,11 @@ public:
 	{
 		FDScope input;
 		if (_temporary.empty()) {
-			if (!_new) return _stage.PublishFile(_path, false, false);
+			if (!_new) {
+				if (_stage.PublishFile(_path, false, false)) return true;
+				if (_repair) _recovery = _stage.KeepForRecovery(_path.substr(0, _path.rfind('/')));
+				return false;
+			}
 			bool can_copy;
 			if (_stage.PublishNew(input, can_copy)) return true;
 			if (!can_copy) return false;

@@ -5,6 +5,12 @@ check('Core copy preserves hard links and keeps an existing destination until pu
 #include <unistd.h>
 #include <cerrno>
 static bool noLinks=false;
+static int failSyncAfter=-1;
+static int trySync(int fd){
+    if(failSyncAfter==0){errno=EIO;return -1;}
+    if(failSyncAfter>0)--failSyncAfter;
+    return fsync(fd);
+}
 static int failAfter=-1;
 static ssize_t tryWrite(int fd,const void *data,size_t len){
     if(failAfter==0){errno=ENOSPC;return -1;}
@@ -17,7 +23,9 @@ static int tryLink(int from,const char *src,int to,const char *dst,int flags){
 }
 #define linkat tryLink
 #define write tryWrite
+#define fsync trySync
 #include "far2l/src/CopyDestination.hpp"
+#undef fsync
 #undef write
 #undef linkat
 #include <cstdarg>
@@ -181,11 +189,43 @@ int main(int argc, char** argv) {
         assert(!copy.BeginOverwrite(src,dst,"linked"));
         assert(!close(src) && !close(dst) && Read("linked")=="another writer" && Read("sibling")=="new");
     }
+    assert(!mkdir("scratch",0700));
+    for(bool shared:{false,true}){
+        std::ofstream("repair")<<"partial";
+        if(shared)assert(!link("repair","repair-alias"));
+        assert(!stat("repair",&identity));
+        std::string recovery;
+        {
+            SaveDestination d;
+            int fd=d.Open("repair",false,&identity);
+            assert(fd>=0 && d.InPlace()==shared && write(fd,"complete",8)==8 && !close(fd));
+            std::ofstream("repair")<<"external edit";
+            assert(!d.Publish() && errno==ESTALE && !d.Partial());
+            recovery=d.RecoveryPath();
+        }
+        assert(Read("repair")=="external edit" && Read(recovery.c_str())=="complete");
+        SaveDestination stale;
+        assert(stale.Open("repair",false,&identity)<0 && errno==ESTALE);
+        assert(!stat("repair",&identity));
+        if(shared){
+            SaveDestination d;
+            int fd=d.Open("repair",false,&identity);
+            assert(fd>=0 && write(fd,"complete",8)==8 && !close(fd));
+            failSyncAfter=1;
+            assert(!d.Publish() && errno==EIO && d.Partial());
+            failSyncAfter=-1;
+            assert(Read("repair")=="complete" && !stat("repair",&identity));
+            assert(SameCopyVersion(identity,d.PartialVersion()));
+        }
+        SaveDestination retry;
+        int fd=retry.Open("repair",false,&identity);
+        assert(fd>=0 && write(fd,"final",5)==5 && !close(fd));
+        assert(retry.Publish() && !retry.Partial() && Read("repair")=="final");
+    }
     if(geteuid()!=0){
         assert(!mkdir("locked",0700));
         std::ofstream("locked/file")<<"old";
         assert(!chmod("locked",0500));
-        assert(!mkdir("scratch",0700));
         std::ofstream("former")<<"old";
         formerGroup=true;
         overwrite("former");
