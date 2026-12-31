@@ -4033,9 +4033,9 @@ void FileList::GetDizName(FARString &strDizName)
 		Diz.GetDizName(strDizName);
 }
 
-void FileList::CopyDiz(const wchar_t *Name, const wchar_t *DestName, DizList *DestDiz)
+bool FileList::CopyDiz(const wchar_t *Name, const wchar_t *DestName, DizList *DestDiz)
 {
-	Diz.CopyDiz(Name, DestName, DestDiz);
+	return Diz.CopyDiz(Name, DestName, DestDiz);
 }
 
 void FileList::DescribeFiles()

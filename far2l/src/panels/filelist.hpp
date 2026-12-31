@@ -433,7 +433,7 @@ public:
 	virtual void DeleteDiz(const wchar_t *Name);
 	virtual void FlushDiz();
 	virtual void GetDizName(FARString &strDizName);
-	virtual void CopyDiz(const wchar_t *Name, const wchar_t *DestName, DizList *DestDiz);
+	virtual bool CopyDiz(const wchar_t *Name, const wchar_t *DestName, DizList *DestDiz);
 	virtual int IsFullScreen();
 	virtual int IsDizDisplayed();
 	virtual int IsColumnDisplayed(int Type);

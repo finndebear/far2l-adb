@@ -2,6 +2,49 @@
 from common import check, section
 
 f = 'far2l/src/dizlist.cpp'
+check('Move description deletion waits for a successful destination save', r'''
+#include <cassert>
+#include <string>
+#include <vector>
+struct FARString:std::wstring{
+    using std::wstring::wstring;
+    bool IsEmpty()const{return empty();}
+};
+const wchar_t *PointToName(const FARString& s){return s.c_str()+s.rfind(L'/')+1;}
+struct List{
+    bool ok=true,saved=false,deleted=false,flushed=false;
+    bool Flush(const FARString&){flushed=true;return saved=ok;}
+    void DeleteDiz(const FARString& name){assert(name==L"file");deleted=true;}
+    void FlushDiz(){Flush(L"source");}
+};
+struct ShellCopy{
+    std::vector<FARString> PendingDizDeletes;
+    FARString strDestDizPath=L"dest",SourceDir=L"source";
+    List DestDiz,SourceDiz;
+    List *SrcPanel=&SourceDiz;
+    bool Background=false;
+    void FlushDiz();
+};
+''' + section('far2l/src/copy.cpp','void ShellCopy::FlushDiz()', 'void ShellCopy::Execute(') + r'''
+int main(){
+    for(bool background:{false,true}){
+        ShellCopy op;
+        op.Background=background;
+        const auto name=background ? L"source/file" : L"file";
+        op.PendingDizDeletes.emplace_back(name);
+        op.DestDiz.ok=false;
+        op.FlushDiz();
+        assert(op.DestDiz.flushed && !op.SourceDiz.deleted && !op.SourceDiz.flushed);
+        op.DestDiz.ok=true;
+        op.FlushDiz();
+        assert(op.DestDiz.saved && !op.SourceDiz.deleted && !op.SourceDiz.flushed);
+        op.PendingDizDeletes.emplace_back(name);
+        op.FlushDiz();
+        assert(op.SourceDiz.deleted && op.SourceDiz.flushed && op.PendingDizDeletes.empty());
+    }
+}
+''')
+
 check('Concurrent description commits, duplicate deletions and failed reloads', r'''
 #include <algorithm>
 #include <cassert>

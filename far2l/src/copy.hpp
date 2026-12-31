@@ -213,6 +213,7 @@ class ShellCopy
 	int SrcPanelMode, DestPanelMode;
 	DizList DestDiz;
 	DizList SourceDiz;
+	std::vector<FARString> PendingDizDeletes;
 	FARString strDestDizPath;
 	FARString strCopiedName;
 	FARString strRenamedName;
@@ -296,8 +297,7 @@ class ShellCopy
 	void RenameTreeName(const wchar_t *source, const wchar_t *destination);
 	void ApplyTreeUpdates();
 	void CreatePath(FARString &path);
-	void CopyDiz(const wchar_t *source, const wchar_t *destination);
-	void DeleteDiz(const wchar_t *source);
+	bool CopyDiz(const wchar_t *source, const wchar_t *destination);
 	void FlushDiz();
 	void UnlockFrame();
 	void Start(const std::shared_ptr<ShellCopy> &self, Panel *SrcPanel, int Move, int Link,

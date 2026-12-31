@@ -1205,38 +1205,33 @@ void ShellCopy::CreatePath(FARString &path)
 	path.ReleaseBuffer();
 }
 
-void ShellCopy::CopyDiz(const wchar_t *source, const wchar_t *destination)
+bool ShellCopy::CopyDiz(const wchar_t *source, const wchar_t *destination)
 {
-	if (!Background) {
-		SrcPanel->CopyDiz(source, destination, &DestDiz);
-		return;
-	}
+	if (!Background)
+		return SrcPanel->CopyDiz(source, destination, &DestDiz);
 
 	FARString sourceDirectory = source;
 	CutToSlash(sourceDirectory);
-	if (CmpFullNames(sourceDirectory, SourceDir))
-		SourceDiz.CopyDiz(PointToName(source), PointToName(destination), &DestDiz);
-}
-
-void ShellCopy::DeleteDiz(const wchar_t *source)
-{
-	if (!Background) {
-		SrcPanel->DeleteDiz(source);
-		return;
-	}
-
-	FARString sourceDirectory = source;
-	CutToSlash(sourceDirectory);
-	if (CmpFullNames(sourceDirectory, SourceDir))
-		SourceDiz.DeleteDiz(PointToName(source));
+	return CmpFullNames(sourceDirectory, SourceDir)
+			&& SourceDiz.CopyDiz(PointToName(source), PointToName(destination), &DestDiz);
 }
 
 void ShellCopy::FlushDiz()
 {
-	if (Background)
+	// Keep deletions out of the panel until the destination is saved.
+	// A later panel flush must not apply them after a failed move save.
+	std::vector<FARString> pending;
+	pending.swap(PendingDizDeletes);
+	if (strDestDizPath.IsEmpty() || !DestDiz.Flush(strDestDizPath) || pending.empty())
+		return;
+
+	if (Background) {
+		for (const auto &name : pending) SourceDiz.DeleteDiz(PointToName(name));
 		SourceDiz.Flush(SourceDir);
-	else
+	} else {
+		for (const auto &name : pending) SrcPanel->DeleteDiz(name);
 		SrcPanel->FlushDiz();
+	}
 }
 
 void ShellCopy::Execute(Panel *SrcPanel, int Move, int Link, int CurrentOnly, int Ask, int &ToPlugin,
@@ -2065,18 +2060,7 @@ void ShellCopy::PerformCopy(int Move, bool AddSlash, int SelCount, bool FolderPr
 					SrcPanel->RestoreSelection();
 
 				// Позаботимся о дизах.
-				if (!strDestDizPath.IsEmpty()) {
-					FARString strDestDizName;
-					DestDiz.GetDizName(strDestDizName);
-					DWORD Attr = apiGetFileAttributes(strDestDizName);
-					int DestReadOnly = (Attr != INVALID_FILE_ATTRIBUTES && (Attr & FILE_ATTRIBUTE_READONLY));
-
-					if (DLI + 1 == OperationDestinations.size())	// Скидываем только во время последней Op.
-						if (Move && !DestReadOnly)
-							FlushDiz();
-
-					DestDiz.Flush(strDestDizPath);
-				}
+				FlushDiz();
 			}
 		}
 		_LOGCOPYR(else SysLog(L"Error: DestList.Set(CopyDlgValue) return FALSE"));
@@ -2088,20 +2072,8 @@ void ShellCopy::PerformCopy(int Move, bool AddSlash, int SelCount, bool FolderPr
 	 ***********************************************************************
 	 */
 
-	if (NeedDizUpdate)		// при мультикопировании может быть обрыв, но нам все
-	{						// равно нужно апдейтить дизы!
-		if (!strDestDizPath.IsEmpty()) {
-			FARString strDestDizName;
-			DestDiz.GetDizName(strDestDizName);
-			DWORD Attr = apiGetFileAttributes(strDestDizName);
-			int DestReadOnly = (Attr != INVALID_FILE_ATTRIBUTES && (Attr & FILE_ATTRIBUTE_READONLY));
-
-			if (Move && !DestReadOnly)
-				FlushDiz();
-
-			DestDiz.Flush(strDestDizPath);
-		}
-	}
+	if (NeedDizUpdate)
+		FlushDiz();
 
 	auto finish = [this, CDP, NeedUpdateAPanel, strSelName]() {
 		if (Background) {
@@ -2824,8 +2796,8 @@ COPY_CODES ShellCopy::CopyFileTree(const wchar_t *Dest)
 								if (strCopiedName.IsEmpty())
 									strCopiedName = strSelName;
 
-								CopyDiz(strSelName, strCopiedName);
-								DeleteDiz(strSelName);
+								if (CopyDiz(strSelName, strCopiedName))
+									PendingDizDeletes.emplace_back(strSelName);
 							}
 						}
 
@@ -2875,11 +2847,12 @@ COPY_CODES ShellCopy::CopyFileTree(const wchar_t *Dest)
 				}
 			}
 
+			bool copiedDiz = false;
 			if (CopyCode == COPY_SUCCESS && !strDestDizPath.IsEmpty()) {
 				if (strCopiedName.IsEmpty())
 					strCopiedName = strSelName;
 
-				CopyDiz(strSelName, strCopiedName);
+				copiedDiz = CopyDiz(strSelName, strCopiedName);
 			}
 
 			/*
@@ -3042,8 +3015,8 @@ COPY_CODES ShellCopy::CopyFileTree(const wchar_t *Dest)
 					if (apiRemoveDirectory(strSelName)) {
 						DeleteTreeName(strSelName);
 
-						if (!strDestDizPath.IsEmpty())
-							DeleteDiz(strSelName);
+						if (copiedDiz)
+							PendingDizDeletes.emplace_back(strSelName);
 					}
 				}
 			} else if (Flags.MOVE && CopyCode == COPY_SUCCESS) {
@@ -3052,8 +3025,8 @@ COPY_CODES ShellCopy::CopyFileTree(const wchar_t *Dest)
 				if ((DeleteCode = DeleteAfterMove(strSelName, FileAttr)) == COPY_CANCEL)
 					return COPY_CANCEL;
 
-				if (DeleteCode == COPY_SUCCESS && !strDestDizPath.IsEmpty())
-					DeleteDiz(strSelName);
+				if (DeleteCode == COPY_SUCCESS && copiedDiz)
+					PendingDizDeletes.emplace_back(strSelName);
 			}
 
 			CompleteSelection(strSelName);
