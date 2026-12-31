@@ -193,6 +193,7 @@ check('Exclusive symlink move fallback preserves link text and checks both names
 #include "far2l/src/CopyDestination.hpp"
 int replace=0;
 int timeError=0;
+int unlinkFault=0;
 int sdc_lutimes(const char *p,const struct timeval tv[2]){
     if(replace==3)assert(!rename(p,"saved") && !symlink("replacement",p));
     if(timeError){errno=timeError;return -1;}
@@ -200,7 +201,16 @@ int sdc_lutimes(const char *p,const struct timeval tv[2]){
 }
 int sdc_lstat(const char *p,struct stat *s){return lstat(p,s);}
 ssize_t sdc_readlink(const char *p,char *out,size_t size){return readlink(p,out,size);}
-int sdc_unlink(const char *p){return unlink(p);}
+int sdc_unlink(const char *p){
+    if(unlinkFault && !strcmp(p,"from")){
+        if(unlinkFault==2)assert(!unlink(p)); // Removed, but the reply was lost.
+        if(unlinkFault==3)assert(!rename("to","saved") && !symlink("replacement","to"));
+        if(unlinkFault==4)assert(!rename(p,"saved") && !symlink("replacement",p));
+        errno=EACCES;
+        return -1;
+    }
+    return unlink(p);
+}
 int sdc_symlink(const char *text,const char *target){
     int result=symlink(text,target);
     if(!result && (replace==1 || replace==2)){
@@ -226,6 +236,21 @@ int main(int argc,char **argv){
         char buffer[128]={};
         assert(readlink("to",buffer,sizeof(buffer))==ssize_t(strlen(text)) && !strcmp(text,buffer));
         assert(lstat("from",&original) && errno==ENOENT && !unlink("to"));
+    }
+    for(int fault:{1,2,3,4}){
+        struct stat original{};
+        assert(!symlink("folder","from") && !lstat("from",&original));
+        unlinkFault=fault;
+        assert(!MoveLinkWithoutRename("from","to",original) && errno==EACCES);
+        unlinkFault=0;
+        if(fault==1){
+            assert(lstat("to",&original) && errno==ENOENT);
+            assert(!lstat("from",&original) && MoveLinkWithoutRename("from","to",original));
+        }
+        char buffer[32]={};
+        assert(readlink("to",buffer,sizeof(buffer))>0 && !strcmp(buffer,fault==3 ? "replacement" : "folder"));
+        if(fault>=3)assert(!unlink("saved") && !unlink("from"));
+        assert(!unlink("to"));
     }
     for(int error:{ENOSYS,ENOTSUP,EIO}){
         struct stat original{};

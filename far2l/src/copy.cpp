@@ -2413,27 +2413,33 @@ static bool MoveLinkWithoutRename(const std::string &source, const std::string &
 		errno = ESTALE;
 		return false;
 	}
+	auto rollback = [&]() {
+		// If the helper unlinked the source but lost its reply, the target
+		// is the only remaining link. Never remove a replacement either.
+		const int error = errno;
+		struct stat named{};
+		if (unchanged() && !sdc_lstat(target.c_str(), &named) && S_ISLNK(named.st_mode)
+				&& named.st_dev == published.st_dev && named.st_ino == published.st_ino)
+			sdc_unlink(target.c_str());
+		errno = error;
+		return false;
+	};
 	struct timeval times[2]{};
 	times[0].tv_sec = approved.st_atim.tv_sec;
 	times[0].tv_usec = approved.st_atim.tv_nsec / 1000;
 	times[1].tv_sec = approved.st_mtim.tv_sec;
 	times[1].tv_usec = approved.st_mtim.tv_nsec / 1000;
-	if (sdc_lutimes(target.c_str(), times) && errno != ENOSYS && errno != ENOTSUP && errno != EOPNOTSUPP) {
-		const int error = errno;
-		struct stat named{};
-		if (!sdc_lstat(target.c_str(), &named) && S_ISLNK(named.st_mode)
-				&& named.st_dev == published.st_dev && named.st_ino == published.st_ino)
-			sdc_unlink(target.c_str());
-		errno = error;
-		return false;
-	}
+	if (sdc_lutimes(target.c_str(), times) && errno != ENOSYS && errno != ENOTSUP && errno != EOPNOTSUPP)
+		return rollback();
 	struct stat current{};
 	if (sdc_lstat(target.c_str(), &current)) return false;
 	if (current.st_dev != published.st_dev || current.st_ino != published.st_ino) {
 		errno = ESTALE;
 		return false;
 	}
-	return unchanged() && !sdc_unlink(source.c_str());
+	if (!unchanged()) return false;
+	if (sdc_unlink(source.c_str())) return rollback();
+	return true;
 }
 
 // Without exclusive rename, reserve a new directory with mkdir and let the normal
@@ -4025,6 +4031,8 @@ ShellFileTransfer::ShellFileTransfer(const wchar_t *SrcName, const FAR_FIND_DATA
 
 	if (_Flags.COPYACCESSMODE) {	// force S_IWUSR for a while file being copied, it will be removed afterwards if not needed
 		_ModeToCreateWith = _SrcData.dwUnixMode | S_IWUSR;
+		// Track the actual creation mode so Do restores omitted special bits.
+		if (output.Staged()) _ModeToCreateWith &= 0777;
 	}
 
 	_DstFlags = FILE_FLAG_SEQUENTIAL_SCAN;
@@ -4047,7 +4055,7 @@ ShellFileTransfer::ShellFileTransfer(const wchar_t *SrcName, const FAR_FIND_DATA
 			if (_DstFlags & FILE_FLAG_WRITE_THROUGH) flags |= O_DSYNC;
 			if (_DstFlags & FILE_FLAG_NO_BUFFERING) flags |= O_DIRECT;
 #endif
-			const int fd = output.OpenStage(_Flags.COPYACCESSMODE ? _ModeToCreateWith & 0777 : 0644, flags);
+			const int fd = output.OpenStage(_Flags.COPYACCESSMODE ? _ModeToCreateWith : 0644, flags);
 #ifdef F_NOCACHE
 			if (fd >= 0 && (_DstFlags & FILE_FLAG_WRITE_THROUGH)) fcntl(fd, F_NOCACHE, 1);
 #endif
@@ -4192,7 +4200,7 @@ ShellFileTransfer::~ShellFileTransfer()
 std::optional<VerifiedMove> ShellFileTransfer::Do(bool copyResumeAccessMode)
 {
 	const bool copyAccessMode = _Flags.COPYACCESSMODE
-			&& (_ModeToCreateWith != _SrcData.dwUnixMode || (g_umask & _SrcData.dwUnixMode) != 0);
+			&& (((_ModeToCreateWith ^ _SrcData.dwUnixMode) & 07777) != 0 || (g_umask & _SrcData.dwUnixMode) != 0);
 	const mode_t requestedMode = _SrcData.dwUnixMode & (0777 | S_ISVTX);
 	if (_EmptyMoveResume) {
 		// No destination was opened or created, so there is nothing to undo.

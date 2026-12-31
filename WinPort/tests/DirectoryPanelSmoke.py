@@ -220,8 +220,10 @@ def check_copy_destination(executable, root, scenario):
         destination.symlink_to("../new-target")
     else:
         destination.write_bytes(b"original")
+    if scenario == "replace":
+        item.chmod(0o1755)
     terminal = Terminal(executable, root / "profile", source, target, None,
-                        ("-set:Language.Main=English", "-set:System.SmallCopyWorkers=0"))
+                        ("-set:Language.Main=English", "-set:System.SmallCopyWorkers=0", "-set:System.CopyAccessMode=1"))
     try:
         terminal.select_first()
         terminal.send(b"\x1b[15~")
@@ -232,6 +234,7 @@ def check_copy_destination(executable, root, scenario):
             destination.rename(root / "previous")
             if scenario == "replace":
                 destination.write_bytes(b"replacement")
+                destination.chmod(0o1755)
         previous_reads = terminal.panel_reads(source)
         terminal.send(b"o")
         if scenario != "dangling":
@@ -250,6 +253,8 @@ def check_copy_destination(executable, root, scenario):
                 raise RuntimeError("F5 changed the dangling link")
         elif (root / "previous").read_bytes() != b"original":
             raise RuntimeError("F5 changed the original file after it moved")
+        if scenario == "replace" and destination.stat().st_mode & 0o7777 != 0o1755:
+            raise RuntimeError("F5 dropped the sticky bit on the staged replacement")
         print(f"F5 destination verified: {scenario}")
     finally:
         terminal.close()
