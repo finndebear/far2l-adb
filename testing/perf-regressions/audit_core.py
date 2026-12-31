@@ -194,6 +194,7 @@ check('Exclusive symlink move fallback preserves link text and checks both names
 int replace=0;
 int timeError=0;
 int sdc_lutimes(const char *p,const struct timeval tv[2]){
+    if(replace==3)assert(!rename(p,"saved") && !symlink("replacement",p));
     if(timeError){errno=timeError;return -1;}
     return lutimes(p,tv);
 }
@@ -202,7 +203,7 @@ ssize_t sdc_readlink(const char *p,char *out,size_t size){return readlink(p,out,
 int sdc_unlink(const char *p){return unlink(p);}
 int sdc_symlink(const char *text,const char *target){
     int result=symlink(text,target);
-    if(!result && replace){
+    if(!result && (replace==1 || replace==2)){
         const char *path=replace==1 ? "from" : target;
         assert(!rename(path,"saved") && !symlink("replacement",path));
     }
@@ -231,9 +232,23 @@ int main(int argc,char **argv){
         assert(!symlink("folder","from") && !lstat("from",&original));
         timeError=error;
         assert(MoveLinkWithoutRename("from","to",original)==(error!=EIO));
-        if(error==EIO)assert(!unlink("from"));
+        if(error==EIO){
+            assert(errno==EIO);
+            struct stat check{};
+            assert(!lstat("from",&check) && SameCopyVersion(original,check));
+            assert(lstat("to",&check) && errno==ENOENT);
+            timeError=0;
+            assert(MoveLinkWithoutRename("from","to",original));
+        }
         assert(!unlink("to"));
     }
+    replace=3;timeError=EIO;
+    struct stat source{};
+    assert(!symlink("folder","from") && !lstat("from",&source));
+    assert(!MoveLinkWithoutRename("from","to",source) && errno==EIO);
+    char replacement[32]={};
+    assert(readlink("to",replacement,sizeof(replacement))==11 && !strcmp(replacement,"replacement"));
+    assert(!unlink("from") && !unlink("to") && !unlink("saved"));
     timeError=0;
     for(replace=1;replace<=2;++replace){
         struct stat original{};

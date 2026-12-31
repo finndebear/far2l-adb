@@ -10,7 +10,7 @@ import sys
 import tempfile
 import time
 
-from BenchmarkDirectoryOpen import Terminal
+from BenchmarkDirectoryOpen import CSI, Terminal
 from BenchmarkFileOperations import marker_positions
 from SmallCopyF5 import wait_until
 
@@ -242,11 +242,20 @@ def check_trash(executable, root, source, target, replace):
                "-set:Confirmations.Delete=0", "-set:Confirmations.DeleteFolder=0")
     moved = target / item.name
     with panel(executable, root, source, target, options, env) as terminal:
+        previous_reads = terminal.panel_reads(source)
         terminal.send(b"\x1b[19~")
         if replace:
             terminal.wait_for(b"Cannot delete the file", b"{ Skip } [ Cancel ]")
             terminal.send(b"\r")
         wait_until(terminal, moved.exists, "selected item in the test trash")
+        if not replace:
+            def completed():
+                visible = CSI.sub(b"", terminal.output)
+                if b"Cannot delete the file" in visible or b"{ Skip } [ Cancel ]" in visible:
+                    raise RuntimeError("trash handler moved the item but far2l reported failure")
+                return terminal.panel_reads(source) > previous_reads
+
+            wait_until(terminal, completed, "panel refresh after successful trash operation")
 
     if replace:
         if moved.read_text() != "original" or item.read_text() != "replacement":

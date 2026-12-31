@@ -2418,8 +2418,15 @@ static bool MoveLinkWithoutRename(const std::string &source, const std::string &
 	times[0].tv_usec = approved.st_atim.tv_nsec / 1000;
 	times[1].tv_sec = approved.st_mtim.tv_sec;
 	times[1].tv_usec = approved.st_mtim.tv_nsec / 1000;
-	if (sdc_lutimes(target.c_str(), times) && errno != ENOSYS && errno != ENOTSUP && errno != EOPNOTSUPP)
+	if (sdc_lutimes(target.c_str(), times) && errno != ENOSYS && errno != ENOTSUP && errno != EOPNOTSUPP) {
+		const int error = errno;
+		struct stat named{};
+		if (!sdc_lstat(target.c_str(), &named) && S_ISLNK(named.st_mode)
+				&& named.st_dev == published.st_dev && named.st_ino == published.st_ino)
+			sdc_unlink(target.c_str());
+		errno = error;
 		return false;
+	}
 	struct stat current{};
 	if (sdc_lstat(target.c_str(), &current)) return false;
 	if (current.st_dev != published.st_dev || current.st_ino != published.st_ino) {
