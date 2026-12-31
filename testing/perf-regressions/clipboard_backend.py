@@ -1,4 +1,8 @@
 """Clipboard availability, synchronous failure and payload ownership without a system clipboard."""
+import os
+from pathlib import Path
+import subprocess
+import tempfile
 from common import ROOT, check, section
 
 backend = 'WinPort/src/Backend/'
@@ -124,6 +128,27 @@ int main(){
         if(bool(got)!=(error==OK||error==FLUSH)) ++errors;
         WINPORT(ClipboardFree)(got);
     }
+    ExtClipboardBackend failed("sh -c 'exit 1' fixture");
+    for(UINT fmt:{CF_UNICODETEXT,CF_TEXT}) {
+        assert(!failed.OnClipboardGetData(fmt));
+        auto blank=empty.OnClipboardGetData(fmt);
+        assert(blank && WINPORT(ClipboardSize)(blank)==(fmt==CF_TEXT ? 1 : sizeof(wchar_t)));
+        assert(fmt==CF_TEXT ? !*static_cast<char *>(blank) : !*static_cast<wchar_t *>(blank));
+        WINPORT(ClipboardFree)(blank);
+    }
+    // Exactly one full read buffer is not proof of success. Wait for EOF and exit status.
+    for(int status:{0,1}) {
+        std::string cmd="sh -c 'printf %02048d 0; exit "+std::to_string(status)+"' fixture";
+        ExtClipboardBackend boundary(cmd.c_str());
+        auto got=boundary.OnClipboardGetData(CF_UNICODETEXT);
+        if(status==0) {
+            assert(got && WINPORT(ClipboardSize)(got)==2049*sizeof(wchar_t));
+            assert(std::wstring(static_cast<wchar_t *>(got))==std::wstring(2048,L'0'));
+            WINPORT(ClipboardFree)(got);
+        } else {
+            assert(!got);
+        }
+    }
     // CopyWithHtml offers HTML before text. Ignore this optional format, then accept the text.
     assert(empty.OnClipboardSetData(CF_HTML,text)==text && !empty.OnClipboardGetData(CF_HTML));
     WINPORT(ClipboardFree)(wide);
@@ -160,3 +185,35 @@ int main(){
     assert(!errors && s_pending_clipboard_allocations==0);
 }
 ''')
+
+
+
+# Run the bundled WSL helper without accessing any clipboard.
+with tempfile.TemporaryDirectory() as tmp:
+    folder = Path(tmp)
+    commands = {
+        'wslpath': 'printf "%s" "path with spaces"',
+        'cscript.exe': '[ "$3" = "path with spaces" ] || exit 2\ncat',
+        'clip.exe': 'cat > received',
+    }
+    for name, command in commands.items():
+        tool = folder / name
+        tool.write_text(f'#!/bin/sh\n[ "$FAIL" != "{name}" ] || exit 1\n{command}\n')
+        tool.chmod(0o700)
+
+    def invoke(action, payload, fault=''):
+        env = dict(os.environ, PATH=tmp + os.pathsep + os.environ['PATH'], FAIL=fault)
+        return subprocess.run(['bash', ROOT / 'far2l/bootstrap/wslgclip.sh', action], input=payload,
+                              cwd=tmp, env=env, capture_output=True, timeout=5)
+
+    text = 'текст\n\n'
+    assert invoke('get', b'', 'cscript.exe').returncode != 0
+    assert invoke('get', b'', 'wslpath').returncode != 0
+    assert invoke('set', text.encode(), 'clip.exe').returncode != 0
+    empty = invoke('get', b'')
+    assert empty.returncode == 0 and not empty.stdout
+    read = invoke('get', text.encode('utf-16le'))
+    assert read.returncode == 0 and read.stdout == text.encode()
+    assert invoke('set', text.encode()).returncode == 0
+    assert (folder / 'received').read_bytes() == text.encode('utf-16le')
+    print('WSL clipboard helper exit status and text round trip passed')

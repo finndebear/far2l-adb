@@ -7,7 +7,9 @@ Temporary panel plugin class implementation
 
 #include "TmpPanel.hpp"
 #include <ScopeHelpers.h>
-#include <StagedFile.h>
+#include <sudo.h>
+#include <memory>
+#include <cstdio>
 #include <WideMB.h>
 #include <climits>
 #include <fcntl.h>
@@ -711,16 +713,43 @@ void TmpPanel::ProcessSaveListKey()
 
 static bool WriteListFile(std::string path, const PluginPanelItem *items, int count)
 {
-	ApprovedDestination approved;
 	struct stat target{};
-	if (!approved.CaptureRegularFile(path, target))
+	const bool exists = sdc_lstat(path.c_str(), &target) == 0;
+	if (!exists && errno != ENOENT)
 		return false;
+	if (exists && S_ISLNK(target.st_mode)) {
+		std::unique_ptr<char, decltype(&free)> resolved(sdc_realpath(path.c_str(), nullptr), &free);
+		if (!resolved || sdc_lstat(resolved.get(), &target) != 0)
+			return false;
+		path = resolved.get();
+	}
+	if (exists && !S_ISREG(target.st_mode)) {
+		errno = EINVAL;
+		return false;
+	}
 
-	StagedFile stage(path, approved);
-	if (!stage)
+	const auto slash = path.rfind('/');
+	const std::string parent = slash == std::string::npos ? "." : path.substr(0, slash + 1);
+	const std::string name = path.substr(slash + 1);
+#if defined(O_PATH)
+	constexpr int access_mode = O_PATH;
+#elif defined(O_SEARCH)
+	constexpr int access_mode = O_SEARCH;
+#else
+	constexpr int access_mode = O_RDONLY;
+#endif
+	FDScope directory(sdc_open(parent.c_str(), access_mode | O_DIRECTORY | O_CLOEXEC));
+	if (!directory.Valid() && access_mode != O_RDONLY && (errno == EINVAL || errno == ENOTSUP))
+		directory = sdc_open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (!directory.Valid())
 		return false;
-	FDScope out(stage.Path().c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
-	if (!out.Valid())
+	// Serialize once. Both the local and the elevated writer receive the
+	// same anonymous input and the already opened destination directory.
+	std::unique_ptr<FILE, int (*)(FILE *)> input(tmpfile(), fclose);
+	if (!input)
+		return false;
+	const int out = fileno(input.get());
+	if (out < 0 || fcntl(out, F_SETFD, FD_CLOEXEC) != 0)
 		return false;
 
 	std::string block("\xEF\xBB\xBF");
@@ -742,19 +771,9 @@ static bool WriteListFile(std::string path, const PluginPanelItem *items, int co
 		}
 	}
 
-	if (approved.exists) {
-		struct stat staged{};
-		if (fstat(out, &staged) != 0)
-			return false;
-		if ((target.st_uid != staged.st_uid || target.st_gid != staged.st_gid)
-				&& fchown(out, target.st_uid, target.st_gid) != 0)
-			return false;
-		if (fchmod(out, approved.permissions) != 0)
-			return false;
-	}
-	if (fsync(out) != 0 || close(out.Detach()) != 0)
+	if (fsync(out) != 0)
 		return false;
-	return stage.Publish();
+	return sdc_publish_list(directory, name.c_str(), out, exists ? &target : nullptr) == 0;
 }
 
 void TmpPanel::SaveListFile(const wchar_t *Path)

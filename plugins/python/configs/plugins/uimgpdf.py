@@ -167,9 +167,10 @@ class Plugin(PluginBase):
         self.rgb_img_buf = None
 
         def ShowImage():
-            if not self.firsttime:
+            nonlocal installed
+            if installed:
                 winport.DeleteConsoleImage(self.ffi.NULL, WINPORT_IMAGE_ID)
-            self.firsttime = False
+                installed = False
             rc = winport.SetConsoleImage(
                 self.ffi.NULL,
                 WINPORT_IMAGE_ID,
@@ -179,6 +180,7 @@ class Plugin(PluginBase):
                 canvas_h,
                 self.rgb_img_buf
             )
+            installed = bool(rc)
             log.debug(f'ShowImage:{rc}')
 
         def DialogProc(hDlg, Msg, Param1, Param2):
@@ -192,7 +194,6 @@ class Plugin(PluginBase):
                 dlg.SetFocus(dlg.ID_image)
                 log.debug("initdialog")
             elif Msg == self.ffic.DN_CLOSE:
-                winport.DeleteConsoleImage(self.ffi.NULL, WINPORT_IMAGE_ID)
                 log.debug("close")
             elif Msg == self.ffic.DN_BTNCLICK:
                 pass
@@ -211,7 +212,7 @@ class Plugin(PluginBase):
                 elif Param2 == self.ffic.KEY_ESC:
                     pass
                 elif Param2 == self.ffic.KEY_PGUP:
-                    pageno = self.pageno
+                    pageno = abs(self.pageno)
                     if pageno > 1:
                         pageno -= 1
                     else:
@@ -220,7 +221,7 @@ class Plugin(PluginBase):
                     log.debug(f'pgup pageno:{self.pageno}')
                     return 1
                 elif Param2 == self.ffic.KEY_PGDN:
-                    pageno = self.pageno+1
+                    pageno = abs(self.pageno) + 1
                     if pageno > doc.PageCount():
                         pageno = 1
                     self.pageno = -pageno
@@ -260,7 +261,7 @@ class Plugin(PluginBase):
                 return
             # A resize closes the previous dialog and removes its console image.
             self.pageno = -abs(self.pageno)
-            self.firsttime = True
+            installed = False
             b = DialogBuilder(
                 self,
                 _DialogProc,
@@ -281,7 +282,11 @@ class Plugin(PluginBase):
             try:
                 res = self.info.DialogRun(dlg.hDlg)
             finally:
-                self.info.DialogFree(dlg.hDlg)
-                self.rgb_img_buf = None
+                try:
+                    if installed:
+                        winport.DeleteConsoleImage(self.ffi.NULL, WINPORT_IMAGE_ID)
+                finally:
+                    self.info.DialogFree(dlg.hDlg)
+                    self.rgb_img_buf = None
             if res != 999:
                 break

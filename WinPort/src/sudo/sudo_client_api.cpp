@@ -22,6 +22,7 @@
 #include <mutex>
 #include <utimens_compat.h>
 #include "sudo_private.h"
+#include <StagedFile.h>
 #include "sudo.h"
 #include "sudo_client_api.hpp"
 #include "NativeFileOperations.hpp"
@@ -30,6 +31,8 @@
 # include <sys/ioctl.h>
 # include <linux/fs.h>
 #endif
+
+#include "PublishList.h"
 
 namespace Sudo {
 
@@ -114,6 +117,27 @@ static class Client2ServerDIR : protected Client2Server<DIR *, void *>
 inline bool IsAccessDeniedErrno()
 {
 	return (errno==EACCES || errno==EPERM);
+}
+
+extern "C" int sdc_fchown(int fd, uid_t owner, gid_t group)
+{
+	if (fchown(fd, owner, group) == 0)
+		return 0;
+	if (!IsAccessDeniedErrno() || !TouchClientConnection(true))
+		return -1;
+	try {
+		ClientTransaction ct(SUDO_CMD_FCHOWN);
+		ct.SendFD(fd);
+		ct.SendPOD(owner);
+		ct.SendPOD(group);
+		const int error = ct.RecvInt();
+		if (!error)
+			return 0;
+		errno = error;
+	} catch (const std::exception &) {
+		errno = EIO;
+	}
+	return -1;
 }
 
 extern "C" int sudo_client_execute(const char *cmd, bool modify, bool no_wait)
@@ -226,6 +250,31 @@ extern "C" __attribute__ ((visibility("default"))) int sdc_open(const char* path
 		fprintf(stderr, "sudo_client: open(%s, 0x%x, 0x%x) - error %s\n", pathname, flags, mode, e.what());
 	}
 	return r;
+}
+
+extern "C" __attribute__ ((visibility("default"))) int sdc_publish_list(int parent,
+		const char *name, int source, const struct stat *previous)
+{
+	if (ListSave::Stage(parent).Write(source, name, previous))
+		return 0;
+	if (!IsAccessDeniedErrno() || !TouchClientConnection(true))
+		return -1;
+	try {
+		ClientTransaction ct(SUDO_CMD_PUBLISH_LIST);
+		ct.SendFD(parent);
+		ct.SendFD(source);
+		ct.SendStr(name);
+		ct.SendInt(previous != nullptr);
+		if (previous)
+			ct.SendPOD(*previous);
+		const int error = ct.RecvInt();
+		if (!error)
+			return 0;
+		errno = error;
+	} catch (const std::exception &) {
+		errno = EIO;
+	}
+	return -1;
 }
 
 extern "C" __attribute__ ((visibility("default"))) int sdc_close(int fd)
@@ -374,6 +423,26 @@ extern "C" __attribute__ ((visibility("default"))) int sdc_fchmod(int fd, mode_t
 		}
 	}
 	return r;
+}
+
+extern "C" __attribute__ ((visibility("default"))) int sdc_copy_access_acl(int source, int destination)
+{
+	const int saved = errno;
+	if (CopyAccessACL(source, destination) == 0)
+		return 0;
+	if (!IsAccessDeniedErrno() || !TouchClientConnection(true))
+		return -1;
+	try {
+		ClientTransaction ct(SUDO_CMD_COPY_ACCESS_ACL);
+		ct.SendFD(source);
+		ct.SendFD(destination);
+		const int error = ct.RecvInt();
+		errno = error ? error : saved;
+		return error ? -1 : 0;
+	} catch (const std::exception &) {
+		errno = EIO;
+		return -1;
+	}
 }
 
 extern "C" __attribute__ ((visibility("default"))) DIR *sdc_opendir(const char *path)

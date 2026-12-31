@@ -25,13 +25,14 @@ check('Mount lookup uses directory boundaries and rejects out-of-date observatio
 #include "far2l/src/mix/MountInfo.h"
 
 // Dispatch the same worker body synchronously before or after the constructor deadline.
-static bool delayed=false;
+static bool delayed=false, failStart=false;
 class Threaded {
     static inline std::vector<Threaded*> pending;
 public:
     virtual ~Threaded()=default;
     virtual void* ThreadProc()=0;
     bool StartThread(bool){
+        if(failStart) return false;
         if(delayed)pending.push_back(this);
         else {ThreadProc();delete this;}
         return true;
@@ -49,10 +50,11 @@ std::string InMyConfig(const char*,bool){return "missing";}
 struct LocationsMenuExceptions{bool Match(const char*){return false;}};
 namespace Environment {void UnescapeCLikeSequences(std::string&){}}
 struct statfs{
-    int f_blocks=12,f_bavail=4,f_bfree=7,f_bsize=1024,f_flags=0,f_type=0;
+    int f_blocks=12,f_bavail=4,f_bfree=7,f_bsize=1024,f_flags=0,f_flag=0,f_type=0;
     const char* f_fstypename="";
 };
-int statfs(const char*,struct statfs*){return 0;}
+static int available=4;
+int statfs(const char*,struct statfs *out){out->f_bavail=available;return 0;}
 int sdc_statfs(const char*,struct statfs*){return -1;}
 struct {int magic;const char* name;} s_fs_magics[]={{0,"unknown"}};
 #define DISK_SPACE_QUERY_TIMEOUT_MSEC 0
@@ -74,13 +76,41 @@ int main(int argc,char** argv){
     if(mounts.GetFileSystem("/database/a")!="rootfs")++errors;
     if(mounts.GetFileSystemMountPoint(L"/data/apple")!="/data")++errors;
     if(!mounts.IsMultiThreadFriendly("/database/a"))++errors;
+    // A failed launch must balance its pending count before the next menu.
+    failStart=true;
+    auto points = std::make_shared<Mountpoints>();
+    points->resize(1);
+    auto worker = new ThreadedStatFS(points, 0);
+    assert(points->pending.cnt == 1 && s_mount_info_threads.load() == 1);
+    worker->Start(); // self-deletes on launch failure
+    assert(points->pending.cnt == 0 && s_mount_info_threads.load() == 0);
+    MountInfo failed(true);
+    assert(failed.Enum().size()==3 && s_mount_info_threads.load()==0);
+    for(const auto &mount : failed.Enum()) assert(mount.bad && !mount.total);
+    failStart=false;
     MountInfo fast(true);
     assert(!fast.Enum()[0].bad && fast.Enum()[0].total==12*1024);
     delayed=true;
     MountInfo slow(true);
-    assert(slow.Enum()[0].bad);
+    assert(slow.Enum()[0].bad && s_mount_info_threads.load()==3);
     Threaded::complete();
-    if(!slow.Enum()[0].bad || slow.Enum()[0].total)++errors;
+    assert(s_mount_info_threads.load()==0);
+    for(const auto &mount : slow.Enum()) {
+        if(!mount.bad || mount.total || mount.free_ || mount.avail) ++errors;
+    }
+    // A dismissed menu must not publish into a later menu or keep its counters busy.
+    {
+        MountInfo dismissed(true);
+        assert(s_mount_info_threads.load()==3);
+    }
+    delayed=false;
+    MountInfo reopened(true);
+    assert(!reopened.Enum()[0].bad && reopened.Enum()[0].avail==4*1024);
+    assert(s_mount_info_threads.load()==3);
+    available=1;
+    Threaded::complete();
+    assert(s_mount_info_threads.load()==0);
+    assert(!reopened.Enum()[0].bad && reopened.Enum()[0].avail==4*1024);
     std::ofstream("fixture")<<"remote /incomplete\ntmpfs / rootfs\n";
     try {
         MountInfo damaged;

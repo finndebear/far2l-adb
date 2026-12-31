@@ -102,6 +102,10 @@ void *ExtClipboardBackend::OnClipboardGetData(UINT format)
 	if (pclose(f.release()) != 0 || !complete)
 		return nullptr;
 
+	// Successful get with no output is an empty clipboard, including for append.
+	if (data.empty())
+		return WINPORT(ClipboardAlloc)(format == CF_UNICODETEXT ? sizeof(wchar_t) : 1);
+
 	return ClipboardPayload(format, data);
 }
 

@@ -433,14 +433,20 @@ static inline mode_t MakeFileMode(struct stat &filestat)
 	return (filestat.st_mode | 0600) & 0777;
 }
 
-static bool LoadKeyFileContent(const std::string &filename, struct stat &filestat, std::string &content)
+static bool LoadKeyFileContent(const std::string &filename, struct stat &filestat,
+		std::string &content, bool *missing)
 {
 	for (size_t load_attempts = 0;; ++load_attempts) {
 		// Inspect the opened file, not a path that may change before open().
 		// O_NONBLOCK also keeps a misplaced FIFO from waiting for a writer.
 		FDScope fd(filename.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
 		if (!fd.Valid()) {
-			if (errno != ENOENT)
+			if (errno == ENOENT) {
+				if (missing && !load_attempts) {
+					struct stat entry{};
+					*missing = lstat(filename.c_str(), &entry) == -1 && errno == ENOENT;
+				}
+			} else
 				fprintf(stderr, "%s: error=%d opening '%s'\n", __FUNCTION__, errno, filename.c_str());
 			return false;
 		}
@@ -452,6 +458,10 @@ static bool LoadKeyFileContent(const std::string &filename, struct stat &filesta
 			return false;
 		}
 
+		if (filestat.st_size < 0 || uintmax_t(filestat.st_size) > content.max_size()) {
+			errno = EFBIG;
+			return false;
+		}
 		content.resize(filestat.st_size);
 		const size_t read_size = ReadAll(fd, content.data(), content.size());
 		struct stat current{};
@@ -463,7 +473,7 @@ static bool LoadKeyFileContent(const std::string &filename, struct stat &filesta
 			return read_size == content.size();
 		}
 
-		if (load_attempts > 1000) {
+		if (load_attempts >= 3) {
 			fprintf(stderr, "KeyFileHelper: too many attempts to load '%s'\n", filename.c_str());
 			return false;
 		}
@@ -475,10 +485,11 @@ static bool LoadKeyFileContent(const std::string &filename, struct stat &filesta
 }
 
 template <class ValuesProviderT>
-	static bool LoadKeyFile(const std::string &filename, struct stat &filestat, ValuesProviderT values_provider)
+	static bool LoadKeyFile(const std::string &filename, struct stat &filestat,
+			ValuesProviderT values_provider, bool *missing = nullptr)
 {
 	std::string content;
-	if (!LoadKeyFileContent(filename, filestat, content)) {
+	if (!LoadKeyFileContent(filename, filestat, content, missing)) {
 		return false;
 	}
 
@@ -561,6 +572,7 @@ KeyFileReadHelper::KeyFileReadHelper(const std::string &filename, const char *lo
 		return;
 	}
 
+	bool missing = false;
 	_loaded = LoadKeyFile(filename, _filestat,
 		[&] (const std::string &section_name)->KeyFileValues *
 		{
@@ -577,10 +589,11 @@ KeyFileReadHelper::KeyFileReadHelper(const std::string &filename, const char *lo
 			}
 
 			return nullptr;
-		}
+		}, &missing
 	);
 
 	if (!_loaded) {
+		_load_failed = !missing;
 		ZeroFill(_filestat);
 	}
 }
@@ -743,7 +756,7 @@ KeyFileHelper::KeyFileHelper(const std::string &filename, bool load, bool case_i
 
 KeyFileHelper::~KeyFileHelper()
 {
-	if (_auto_save) {
+	if (_auto_save && !_load_failed) {
 		Save(true);
 	}
 }
@@ -751,6 +764,23 @@ KeyFileHelper::~KeyFileHelper()
 static std::atomic<unsigned int> s_tmp_uniq{0};
 bool KeyFileHelper::Save(bool only_if_dirty)
 {
+	// A partial map cannot represent deletions or renames. Replay changes in
+	// order on a complete snapshot, only after an explicit save can reload it.
+	if (_load_failed) {
+		KeyFileHelper current(_filename, true, _case_insensitive);
+		current.DisableAutoSave();
+		// Confirmed absence permits creation. An unreadable entry does not.
+		if (current._load_failed)
+			return false;
+		for (const auto &apply : _pending)
+			apply(current);
+		_kf = std::move(current._kf);
+		_filestat = current._filestat;
+		_dirty = current._dirty;
+		_loaded = current.IsLoaded();
+		_load_failed = false;
+		_pending.clear();
+	}
 	if (only_if_dirty && !_dirty)
 		return true;
 
@@ -827,6 +857,11 @@ bool KeyFileHelper::Save(bool only_if_dirty)
 
 bool KeyFileHelper::RemoveSection(const std::string &section)
 {
+	if (_load_failed)
+		_pending.emplace_back([section](KeyFileHelper &file) {
+			file.RemoveSection(section);
+		});
+
 	if (!_kf.Remove(section)) {
 		return false;
 	}
@@ -837,6 +872,11 @@ bool KeyFileHelper::RemoveSection(const std::string &section)
 
 size_t KeyFileHelper::RemoveSectionsAt(const std::string &parent_section)
 {
+	if (_load_failed)
+		_pending.emplace_back([parent_section](KeyFileHelper &file) {
+			file.RemoveSectionsAt(parent_section);
+		});
+
 	std::string prefix = parent_section;
 	if (prefix == "/") {
 		prefix.clear();
@@ -855,6 +895,11 @@ size_t KeyFileHelper::RemoveSectionsAt(const std::string &parent_section)
 
 void KeyFileHelper::RemoveKey(const std::string &section, const std::string &name)
 {
+	if (_load_failed)
+		_pending.emplace_back([section, name](KeyFileHelper &file) {
+			file.RemoveKey(section, name);
+		});
+
 	auto *vals = _kf.Find(section);
 	if (vals && vals->erase(name) != 0) {
 		_dirty = true;
@@ -866,6 +911,11 @@ void KeyFileHelper::RemoveKey(const std::string &section, const std::string &nam
 
 void KeyFileHelper::SetString(const std::string &section, const std::string &name, const std::string &value)
 {
+	if (_load_failed)
+		_pending.emplace_back([section, name, value](KeyFileHelper &file) {
+			file.SetString(section, name, value);
+		});
+
 	auto *s = _kf.Ensure(section);
 
 	auto it = FindValue(s, name);
@@ -886,6 +936,11 @@ void KeyFileHelper::SetString(const std::string &section, const std::string &nam
 {
 	if (!value) {
 		value = "";
+	}
+
+	if (_load_failed) {
+		SetString(section, name, std::string(value));
+		return;
 	}
 
 	auto *s = _kf.Ensure(section);
@@ -948,6 +1003,11 @@ void KeyFileHelper::RenameSection(const std::string &src, const std::string &dst
 	if (src == dst) {
 		return;
 	}
+
+	if (_load_failed)
+		_pending.emplace_back([src, dst, recursed](KeyFileHelper &file) {
+			file.RenameSection(src, dst, recursed);
+		});
 
 	if (_kf.Rename(src, dst, recursed ? EnumSectionsAt(src, true) : std::vector<std::string>{})) {
 		_dirty = true;

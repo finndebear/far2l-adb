@@ -23,7 +23,9 @@
 #include <algorithm>
 #include <cstring>
 #include <fcntl.h>
-#include <filesystem>
+#include <WinPortStageIO.h>
+#include <cstdlib>
+#include <memory>
 #include <unistd.h>
 #include <vector>
 
@@ -165,31 +167,32 @@ DWORD file::save_as(const wchar_t* file_name, const map<UINT64, BYTE>& upd_data,
 	if (!upd_data.empty() && upd_data.rbegin()->first >= _size)
 		return ERROR_INVALID_PARAMETER;
 
-	std::error_code ec;
-	const auto destination = std::filesystem::absolute(Wide2MB(file_name), ec).string();
-	if (ec) return ec.value();
-	ApprovedDestination approved;
-	if (lstat(destination.c_str(), &target) == 0) {
-		if (!S_ISREG(target.st_mode) ||
-				(source.st_dev == target.st_dev && source.st_ino == target.st_ino))
-			return ERROR_INVALID_PARAMETER;
-		if (access(destination.c_str(), W_OK) != 0)
-			return errno;
-		approved = ApprovedDestination::Version(target);
-	} else if (errno != ENOENT) {
-		return errno;
+	std::string destination = Wide2MB(file_name);
+	if (destination.empty()) return ERROR_INVALID_NAME;
+	if (destination.front() != '/') {
+		std::unique_ptr<char, decltype(&free)> cwd(realpath(".", nullptr), &free);
+		if (!cwd) return errno;
+		destination = std::string(cwd.get()) + "/" + destination;
 	}
+	const std::string requested_path = destination;
+	const auto io = WinPortStageIO();
+	ApprovedDestination approved;
+	if (!approved.CaptureRegularFile(destination, target, io))
+		return errno;
+	if (approved.exists && source.st_dev == target.st_dev && source.st_ino == target.st_ino)
+		return ERROR_INVALID_PARAMETER;
 
-	StagedFile stage(destination, confirmation ? *confirmation : approved);
+	StagedFile stage(destination, confirmation ? *confirmation : approved, {}, io);
 	if (!stage) return errno;
-	FDScope out(stage.Path().c_str(), O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+	FDScope out(sdc_open(stage.Path().c_str(), O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0644u));
 	if (!out.Valid()) return errno;
 
 	// Same-size rewrites can share a timestamp. Replay the edits on a fresh
 	// read and check the staged bytes before publishing, even if stat matches.
 	LARGE_INTEGER total{};
 	total.QuadPart = source.st_size;
-	BYTE buffer[4096], staged_bytes[sizeof(buffer)];
+	constexpr size_t block_size = 64 * 1024;
+	std::vector<BYTE> buffer(block_size), staged_bytes(block_size);
 	for (bool verify : {false, true}) {
 		const DWORD rc = set_position(0);
 		if (rc != ERROR_SUCCESS) return rc;
@@ -203,33 +206,30 @@ DWORD file::save_as(const wchar_t* file_name, const map<UINT64, BYTE>& upd_data,
 				return ERROR_CANCELLED;
 
 			const UINT64 offset = done.QuadPart;
-			const DWORD requested = static_cast<DWORD>(std::min<UINT64>(sizeof(buffer), _size - offset));
+			const DWORD requested = static_cast<DWORD>(std::min<UINT64>(block_size, _size - offset));
 			DWORD count = 0;
-			if (!ReadFile(_handle, buffer, requested, &count, nullptr))
-				return GetLastError();
+			if (!ReadFile(_handle, buffer.data(), requested, &count, nullptr)) {
+				const DWORD error = GetLastError();
+				return error ? error : EIO;
+			}
 			if (!count) return EIO;
 			while (edit != upd_data.end() && edit->first < offset + count) {
 				buffer[edit->first - offset] = edit->second;
 				++edit;
 			}
 			if (verify) {
-				if (ReadAll(out, staged_bytes, count) != count) return EIO;
-				if (std::memcmp(buffer, staged_bytes, count) != 0) return ESTALE;
-			} else if (WriteAll(out, buffer, count) != count) {
+				if (ReadAll(out, staged_bytes.data(), count) != count) return EIO;
+				if (std::memcmp(buffer.data(), staged_bytes.data(), count) != 0) return ESTALE;
+			} else if (WriteAll(out, buffer.data(), count) != count) {
 				return errno ? errno : ERROR_WRITE_FAULT;
 			}
 			done.QuadPart += count;
 		}
 	}
 
-	if (approved.exists) {
-		struct stat staged{};
-		if (fstat(out, &staged) != 0) return errno;
-		if ((target.st_uid != staged.st_uid || target.st_gid != staged.st_gid)
-				&& fchown(out, target.st_uid, target.st_gid) != 0)
-			return errno;
-		if (fchmod(out, target.st_mode & 0777) != 0) return errno;
-	}
+	struct stat completed{};
+	if (fstat(out, &completed) != 0) return errno;
+	if (completed.st_size != source.st_size) return EIO;
 	if (fsync(out) != 0 || ::close(out.Detach()) != 0)
 		return errno;
 
@@ -242,7 +242,24 @@ DWORD file::save_as(const wchar_t* file_name, const map<UINT64, BYTE>& upd_data,
 	struct stat current{};
 	if (fstat(source_fd, &current) != 0) return errno;
 	if (!SameFileVersion(source, current)) return ESTALE;
+	if (requested_path != destination) {
+		std::unique_ptr<char, decltype(&free)> current_target(io.resolve(requested_path.c_str(), nullptr), &free);
+		if (!current_target || current_target.get() != destination) return ESTALE;
+	}
 	if (!stage.Publish()) return errno;
+	if (stage.PublishedByCopy()) {
+		// Exclusive-copy fallback created a different inode.
+		replacement.close();
+		const DWORD reopened = replacement.open(file_name);
+		if (reopened != ERROR_SUCCESS) return reopened;
+	}
+
+	// A successful rename is already visible. A late directory sync error
+	// cannot undo that commit or turn it into a retryable copy failure.
+	FDScope parent(::open(destination.substr(0, destination.rfind('/') + 1).c_str(),
+			O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+	if (parent.Valid() && fsync(parent) != 0 && errno != EINVAL && errno != ENOTSUP)
+		perror("Hexitor: directory sync");
 
 	_name.swap(replacement._name);
 	std::swap(_handle, replacement._handle);
@@ -304,7 +321,7 @@ bool file::file_exist(const wchar_t* file_name, ApprovedDestination& approved)
 	assert(file_name && *file_name);
 	struct stat target{};
 	approved = {};
-	if (lstat(Wide2MB(file_name).c_str(), &target) != 0) return false;
+	if (sdc_stat(Wide2MB(file_name).c_str(), &target) != 0) return false;
 	approved = ApprovedDestination::Version(target);
 	return true;
 }

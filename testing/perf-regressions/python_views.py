@@ -6,7 +6,7 @@ import tempfile
 from types import ModuleType, SimpleNamespace as NS
 from unittest.mock import Mock, patch
 
-from common import ROOT, check, section
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def module(name, **symbols):
@@ -78,8 +78,19 @@ def verify(home):
         manager.plugins = [mod, NS(Plugin=NS(OpenFilePlugin=other))]
         manager.OpenFilePlugin('unsupported', None, 0, 0)
         assert other.call_count == 1 and not mgr.handle_exception.called, mod.__name__
-    manager.plugins = [img]
+    other = Mock(return_value=object())
+    manager.plugins = [img, NS(Plugin=NS(OpenFilePlugin=other))]
+    image.open.side_effect = RuntimeError('oversized image')
+    manager.OpenFilePlugin('oversized', None, 0, 0)
+    assert other.call_count == 1 and not mgr.handle_exception.called
     image.open.side_effect = None
+    other.reset_mock()
+    panels = dict(manager.openplugins)
+    with patch.object(img.Plugin, 'View', return_value=True):
+        assert manager.OpenFilePlugin('supported', None, 0, 0) == -2
+    assert not other.called and manager.openplugins == panels
+    image.open.return_value.close.reset_mock()
+    manager.plugins = [img]
     opened = image.open.return_value
     with patch.object(img.Plugin, 'View', fail):
         manager.OpenPlugin(1, 0)
@@ -129,6 +140,63 @@ def verify(home):
     assert [c.args[1:] for c in pdf.Plugin.PageToImage.call_args_list] == [(320, 192, 0), (480, 192, 0)]
     assert port.SetConsoleImage.call_count == port.DeleteConsoleImage.call_count == 2
     assert manager.info.DialogFree.call_count == 3 and doc.close.call_count == 2
+    # Deliver a page key before the replacement dialog gets its first idle event.
+    for i, key in enumerate(('KEY_LEFT', 'KEY_UP', 'KEY_RIGHT', 'KEY_DOWN', 'KEY_ENTER',
+                             'KEY_ESC', 'KEY_PGUP', 'KEY_PGDN'), 1):
+        setattr(ffic, key, i)
+    doc.PageCount.return_value = 3
+    for key, expected in ((ffic.KEY_PGDN, 1), (ffic.KEY_PGUP, 2)):
+        callbacks.clear()
+        pdf.Plugin.PageToImage.reset_mock()
+
+        def run_with_key(handle):
+            if len(callbacks) == 2:
+                callbacks[-1](handle, ffic.DN_KEY, 0, key)
+            return run(handle)
+
+        manager.info.DialogRun = run_with_key
+        manager.OpenPlugin(1, 0)
+        pages = [c.args[-1] for c in pdf.Plugin.PageToImage.call_args_list]
+        assert pages == [0, expected], pages
+    # DialogFree does not send DN_CLOSE when DialogRun raises after drawing.
+    img.DialogBuilder = prompt
+    img.Plugin.GetFarRect = pdf.Plugin.GetFarRect
+    opened.resize.return_value.convert.return_value.tobytes.return_value = b'rgb'
+    for mod in (img, pdf):
+        for close, accepted in ((True, True), (False, True), (True, False), (False, False)):
+            callbacks.clear()
+            port.SetConsoleImage.return_value = accepted
+            manager.info.DialogFree.reset_mock()
+            port.SetConsoleImage.reset_mock()
+            port.DeleteConsoleImage.reset_mock()
+
+            def run_once(handle):
+                callback = callbacks[-1]
+                callback(handle, ffic.DN_ENTERIDLE, 0, 0)
+                if not close:
+                    raise ValueError('injected after rendering')
+                callback(handle, ffic.DN_CLOSE, 0, 0)
+                return 0
+
+            manager.info.DialogRun = run_once
+            manager.plugins = [mod]
+            manager.OpenPlugin(1, 0)
+            port.SetConsoleImage.assert_called_once()
+            if accepted:
+                port.DeleteConsoleImage.assert_called_once_with(ffi.NULL, port.SetConsoleImage.call_args.args[1])
+            else:
+                port.DeleteConsoleImage.assert_not_called()
+            manager.info.DialogFree.assert_called_once()
+    # A supported file still needs the next handler if the backend rejects the image.
+    port.SetConsoleImage.return_value = False
+    other = Mock(return_value=object())
+    manager.plugins = [img, NS(Plugin=NS(OpenFilePlugin=other))]
+    manager.info.DialogRun = run
+    callbacks.clear()
+    port.SetConsoleImage.reset_mock()
+    manager.OpenFilePlugin('rejected', None, 0, 0)
+    assert port.SetConsoleImage.called
+    other.assert_called_once()
     config = configparser.ConfigParser()
     config.read(plugins / 'plugins.ini')
     assert all(name in config['plugins'] for name in ('uimgimage', 'uimgpdf'))
@@ -137,6 +205,8 @@ def verify(home):
 with tempfile.TemporaryDirectory() as tmp, patch.dict(sys.modules):
     verify(Path(tmp))
 print('Python viewer fallback and deterministic release: PASS')
+
+from common import check, section
 
 check('Python callbacks use defaults and release only real references', r'''
 #include <cassert>
@@ -173,5 +243,58 @@ int main(){
         assert(p.hcall(nullptr,"h",0)==(failed?nullptr:(HANDLE)7));
     }
     assert(!locks && !invalid && released==3 && calls==6);
+}
+''')
+
+check('Do not call a Python method with an incomplete argument tuple', r'''
+#include <cassert>
+#include <cstdarg>
+#include <cstddef>
+#include <initializer_list>
+using PyObject = int;
+enum Fault { MISSING, NOT_CALLABLE, TUPLE, ARGUMENT, INSERT, CALL_ERROR, OK } fault;
+static int calls;
+static PyObject method, args, arg, result;
+PyObject *acquire(PyObject *o) { assert(*o == 0); ++*o; return o; }
+void Py_DECREF(PyObject *o) { assert(o && *o == 1); --*o; }
+void Py_XDECREF(PyObject *o) { if (o) Py_DECREF(o); }
+PyObject *PyObject_GetAttrString(PyObject *, const char *) {
+    return fault == MISSING ? nullptr : acquire(&method);
+}
+bool PyCallable_Check(PyObject *o) { assert(o == &method); return fault != NOT_CALLABLE; }
+PyObject *PyTuple_New(int) { return fault == TUPLE ? nullptr : acquire(&args); }
+PyObject *PyLong_FromLong(long) { return fault == ARGUMENT ? nullptr : acquire(&arg); }
+int PyTuple_SetItem(PyObject *tuple, int, PyObject *value) {
+    assert(tuple && value);
+    Py_DECREF(value);  // SetItem takes ownership even on failure.
+    return fault == INSERT ? -1 : 0;
+}
+PyObject *PyObject_CallObject(PyObject *, PyObject *tuple) {
+    assert(tuple == &args && args == 1 && method == 1);
+    assert(fault == CALL_ERROR || fault == OK);
+    ++calls;
+    return fault == CALL_ERROR ? nullptr : acquire(&result);
+}
+struct Bridge {
+    PyObject *pyPluginManager = &method;
+''' + section('plugins/python/src/python.cpp', '    PyObject *pycall(', '    void vcall(') + r'''
+    PyObject *invoke(int count, ...) {
+        va_list list;
+        va_start(list, count);
+        auto *out = pycall("sample", count, list);
+        va_end(list);
+        return out;
+    }
+};
+int main() {
+    Bridge bridge;
+    for (auto mode : {MISSING, NOT_CALLABLE, TUPLE, ARGUMENT, INSERT, CALL_ERROR, OK}) {
+        fault = mode;
+        auto *out = bridge.invoke(1, static_cast<void *>(nullptr));
+        assert(out == (mode == OK ? &result : nullptr));
+        Py_XDECREF(out);
+        assert(method == 0 && args == 0 && arg == 0 && result == 0);
+    }
+    assert(calls == 2);
 }
 ''')

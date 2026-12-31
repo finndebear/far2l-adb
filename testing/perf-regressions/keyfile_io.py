@@ -67,7 +67,18 @@ ssize_t test_read(int f,void *b,size_t n){
 #define read test_read
 #define fstat(fd,st) test_fstat(fd,st)
 #define stat(path,st) test_stat(path,st)
+static bool failOnce;
+static int syncFile(int fd) {
+    if (failOnce) {
+        failOnce = false;
+        errno = EIO;
+        return -1;
+    }
+    return fsync(fd);
+}
+#define fsync syncFile
 #include "utils/src/KeyFileHelper.cpp"
+#undef fsync
 #undef stat
 #undef fstat
 #include "utils/src/ScopeHelpers.cpp"
@@ -117,12 +128,12 @@ void checkINI(){
     std::ofstream(temp+"1")<<"unrelated";
     assert(!mkdir((temp+"2").c_str(),0700));
     w.SetString("Display","Title","changed");
-    bool wrote=w.Save();
+    assert(w.Save());
     expect(contents(temp+"1")=="unrelated","preserve occupied file");
     w.SetString("Display","Title","second");
-    wrote=w.Save() || wrote;
+    assert(w.Save());
     expect(std::filesystem::is_directory(temp+"2"),"preserve occupied directory on open failure");
-    assert(wrote && w.Save());
+    assert(w.Save());
     w.SetString("Display","Title","final");
     const auto previous=contents("settings.ini");
     failClose=true;
@@ -144,13 +155,26 @@ void checkPositions(FilePositionCacheKind kind){
         a.ResetPosition(L"old");
         PosCache p{};
         assert(!a.GetPosition(L"old",p));
+        p.Param[0] = 123;
+        a.AddPosition(L"session", p);
+        PosCache restored{};
+        assert(a.GetPosition(L"session", restored) && restored.Param[0] == 123);
+        assert(!KeyFileReadHelper("pos.ini").HasSection("session"));
         KeyFileHelper b("pos.ini");
         b.SetString("other","Par","ABCDEF");assert(b.Save());
         assert(KeyFileReadHelper("pos.ini").GetString("other","Par")=="ABCDEF");
     }
     expect(KeyFileReadHelper("pos.ini").GetString("other","Par")=="ABCDEF","disabled cache must not overwrite newer file on exit");
+    assert(!KeyFileReadHelper("pos.ini").HasSection("session"));
     enabled=true;
-    for(int count:{3,-20,INT_MAX}){
+    {
+        FilePositionCache retry(kind);
+        retry.ResetPosition(L"other");
+        failOnce=true;
+    }
+    expect(!failOnce && !KeyFileReadHelper("pos.ini").HasSection("other"),
+           "enabled cache retries one failed save at shutdown");
+    for(int count:{0,1,3,-20,INT_MAX}){
         Opt.MaxPositionCache=count;
         {
             KeyFileHelper ini("pos.ini",false);
@@ -161,8 +185,12 @@ void checkPositions(FilePositionCacheKind kind){
         FilePositionCache c(kind);
         c.AddPosition(L"new",p);
         KeyFileReadHelper result("pos.ini");
-        expect(result.SectionsCount()==(count==3 ? 4u : 22u),"bounded eviction and invalid limits");
-        assert(result.HasSection("21") && result.HasSection("new"));
+        // The limit is applied before the current position is appended.
+        const size_t retained = count >= 0 && count <= 3 ? size_t(count) : 21u;
+        expect(result.SectionsCount() == retained + 1, "bounded eviction and invalid limits");
+        assert(result.HasSection("new"));
+        for (size_t i=1; i<=21; ++i)
+            assert(result.HasSection(std::to_string(i)) == (i > 21 - retained));
     }
     Opt.MaxPositionCache=2048;
 }
