@@ -62,6 +62,7 @@ enum COPY_CODES
 	COPY_SUCCESS,
 	COPY_SUCCESS_MOVE,
 	COPY_RETRY,
+	COPY_SOURCE_RETAINED,  // Append/resume succeeded, but source removal was skipped.
 };
 
 enum COPY_SYMLINK

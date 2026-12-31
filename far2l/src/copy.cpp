@@ -2884,13 +2884,12 @@ COPY_CODES ShellCopy::CopyFileTree(const wchar_t *Dest)
 				} else {
 					CopyCode = ShellCopyOneFile(strSelName, SrcData, strDestPath, KeepPathPos, 1);
 
-					if (CopyCode == COPY_SUCCESS_MOVE) {
-						if (!strDestDizPath.IsEmpty()) {
-							if (CopyDiz(strSelName, DizDestination(strSelName)))
-								FinishDizMove(strSelName, DizDestination(strSelName));
-						}
-
-						if (Background) CompleteSelection(strSelName);
+					if (CopyCode == COPY_SUCCESS_MOVE || CopyCode == COPY_SOURCE_RETAINED) {
+						const bool moved = CopyCode == COPY_SUCCESS_MOVE;
+						const bool copiedDiz = !strDestDizPath.IsEmpty() && CopyDiz(strSelName, DizDestination(strSelName));
+						if (moved && copiedDiz)
+							FinishDizMove(strSelName, DizDestination(strSelName));
+						if (Background && moved) CompleteSelection(strSelName);
 						continue;
 					}
 
@@ -3020,6 +3019,9 @@ COPY_CODES ShellCopy::CopyFileTree(const wchar_t *Dest)
 											+ CurSize - ProgressState.CurCopiedSize;
 									continue;
 								}
+								case COPY_SOURCE_RETAINED:
+									itemComplete = false;
+									continue;
 								case COPY_SUCCESS_MOVE: {
 									continue;
 								}
@@ -3650,10 +3652,12 @@ COPY_CODES ShellCopy::ShellCopyOneFileNoRetry(const wchar_t *Src, const FAR_FIND
 				ProgressState.Progress->SetFileCounts(
 						ProgressState.TotalFiles, ProgressState.TotalFilesToProcess);
 
-				if (AskDelete && DeleteAfterMove(Src, SrcData.dwFileAttributes) == COPY_CANCEL)
-					return COPY_CANCEL;
-
-				return (COPY_SUCCESS_MOVE);
+				if (AskDelete) {
+					const int removed = DeleteAfterMove(Src, SrcData.dwFileAttributes);
+					if (removed == COPY_CANCEL) return COPY_CANCEL;
+					if (removed == COPY_NEXT) return COPY_SOURCE_RETAINED;
+				}
+				return COPY_SUCCESS_MOVE;
 			}
 		} else {
 			do {

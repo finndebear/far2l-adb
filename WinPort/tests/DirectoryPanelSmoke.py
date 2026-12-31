@@ -209,11 +209,17 @@ def check_copy_through_parent(executable, root, missing=False):
         terminal.close()
 
 
-def check_file_move(executable, root, target, replace, write_only=False, bad_prefix=False, empty=False, operation="resume"):
+def check_file_move(executable, root, target, replace, write_only=False, bad_prefix=False, empty=False,
+                    operation="resume", skip_delete=False):
     source = root / "source"
     source.mkdir(parents=True)
     filtered = operation in ("copy", "overwrite")
     relative = "sub/file.dat" if filtered else "file.dat"
+    if skip_delete:
+        relative = "a.dat"
+        (source / "z.dat").touch()
+        (source / "Descript.ion").write_bytes(b"a.dat original description\r\n")
+        (target / "Descript.ion").write_bytes(b"other untouched\r\n")
     item, destination = source / relative, target / relative
     item.parent.mkdir(exist_ok=True)
     original = b"" if empty else b"matching prefix" + bytes(range(256)) * 300
@@ -248,11 +254,15 @@ def check_file_move(executable, root, target, replace, write_only=False, bad_pre
         destination.chmod(0o444)
     options = ("-set:Language.Main=English", "-set:System.HowCopySymlink=0", "-set:System.UseCOW=0",
                "-set:System.SudoEnabled=0", "-set:Confirmations.RO=1")
+    if skip_delete:
+        options += ("-set:Descriptions.UpdateMode=2",)
     if empty and sys.platform.startswith("linux"):
         options += ("-set:System.CopyXAttr=1",)
     terminal = Terminal(executable, root / "profile", source, target, None, options)
     try:
         terminal.select_first()
+        if skip_delete:
+            terminal.send(b"\x1b[2~")  # Mark the source before F6.
         terminal.send(b"\x1b[17~")
         if filtered:
             # Filtering a directory forces copy + delete even on the same volume.
@@ -339,6 +349,24 @@ def check_file_move(executable, root, target, replace, write_only=False, bad_pre
             print("F6 left both files intact when the empty destination could not be verified")
             return
         terminal.wait_for(b"Do you wish to delete it?")
+        if skip_delete:
+            previous_reads = terminal.panel_reads(source)
+            terminal.send(b"s")
+            terminal.wait_panel_refresh(source, previous_reads)
+            expected = prefix + original if operation == "append" else original
+            if item.read_bytes() != original or destination.read_bytes() != expected:
+                raise RuntimeError("skipping source removal changed the transfer result")
+            # Move the cursor to z.dat. F5 must still use the marked a.dat.
+            terminal.send(b"\x1b[F\x1b[15~")
+            terminal.wait_for(b"Copy a.dat to:")
+            terminal.send(b"\x1b")
+            for directory, records in ((source, ["a.dat original description"]),
+                                       (target, ["other untouched", "a.dat original description"])):
+                saved = (directory / "Descript.ion").read_text(encoding="utf-8-sig").splitlines()
+                if sorted(saved) != sorted(records):
+                    raise RuntimeError(f"F6 {operation} after Skip in {directory}: {saved!r}")
+            print(f"F6 {operation} kept the source and both descriptions after Skip")
+            return
         if replace == "copy-mode":
             terminal.send(b"d")
             terminal.wait_panel_refresh(source, previous_reads)
@@ -420,6 +448,11 @@ def main():
         same_volume = root / "same-volume"
         same_volume.mkdir()
         check_file_move(executable, root / "rprobe-copy-mode", same_volume, "copy-mode")
+        for index, operation in enumerate(("append", "resume")):
+            target = root / f"skip-target-{index}"
+            target.mkdir()
+            check_file_move(executable, root / f"skip-{index}", target, None,
+                            operation=operation, skip_delete=True)
         for operation in ("copy", "overwrite", "append"):
             for index, replace in enumerate((None, "source", "destination")):
                 tag = f"{operation[0]}probe-{index}"
