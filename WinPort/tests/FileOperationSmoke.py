@@ -99,7 +99,8 @@ def check_recursive_mode(executable, root, source, target):
     nested.mkdir(mode=0o755)
     leaf = nested / "leaf"
     leaf.touch(mode=0o644)
-    with panel(executable, root, source, target) as terminal:
+    nested.chmod(0o111)
+    with panel(executable, root, source, target, ("-set:System.SudoEnabled=0",)) as terminal:
         terminal.send(b"\x01")  # Ctrl+A.
         set_y, set_x = wait_position(terminal, b"{ Set }")
         mode_y, mode_x = wait_position(terminal, b"0755", occurrences=2)
@@ -162,6 +163,22 @@ def check_blank_times(executable, root, source, target):
     if (result.st_atime_ns, result.st_mtime_ns) != (access, modified):
         raise RuntimeError("blank timestamp fields changed the existing times")
     print("Ctrl+A left sub-millisecond timestamps intact with blank fields")
+
+
+def check_delete_empty_child(executable, root, source, target):
+    folder = source / "workload"
+    folder.mkdir()
+    (folder / "closed").mkdir(mode=0)
+    (folder / "other").touch()
+    options = ("-set:System.DeleteToRecycleBin=0", "-set:System.SudoEnabled=0",
+               "-set:Confirmations.Delete=0", "-set:Confirmations.DeleteFolder=0", "-set:Confirmations.RO=0")
+    with panel(executable, root, source, target, options) as terminal:
+        previous_reads = terminal.panel_reads(source)
+        terminal.send(b"\x1b[19~")
+        terminal.wait_panel_refresh(source, previous_reads)
+    if folder.exists():
+        raise RuntimeError("F8 left an unreadable empty child or its siblings")
+    print("F8 removed an unreadable empty subdirectory without elevation")
 
 
 def check_delete_links(executable, root, source, target):
@@ -246,7 +263,7 @@ def main():
     executable = str(args.far2l.resolve(strict=True))
     os.environ["FAR2L_TEST_PANEL_PROFILE"] = "1"
     for scenario in (check_mkdir, check_refresh, check_recursive_mode, check_time, check_blank_times,
-                     check_delete_links, check_trash):
+                     check_delete_empty_child, check_delete_links, check_trash):
         for replace in ((False, True) if scenario == check_trash else (None,)):
             with tempfile.TemporaryDirectory(prefix="far2l-ops-") as work:
                 root = Path(work).resolve()

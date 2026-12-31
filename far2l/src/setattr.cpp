@@ -1783,7 +1783,8 @@ bool ShellSetFileAttributes(Panel *SrcPanel, LPCWSTR Object)
 							if ((FileAttr & FILE_ATTRIBUTE_DIRECTORY)
 									&& AttrDlg[SA_CHECKBOX_SUBFOLDERS].Selected) {
 								ScanTree ScTree(FALSE);
-								ScTree.SetFindPath(strSelName, L"*", FSCANTREE_FILESFIRST | FSCANTREE_STOP_ON_ERROR);
+								ScTree.SetFindPath(strSelName, L"*", FSCANTREE_FILESFIRST
+										| FSCANTREE_STOP_ON_ERROR | FSCANTREE_RETRY_CHILD_ACCESS);
 								DWORD LastTime = WINPORT(GetTickCount)();
 								FARString strFullName;
 

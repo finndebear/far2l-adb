@@ -64,7 +64,8 @@ enum
 	FSCANTREE_CASE_INSENSITIVE = 0x00100000,		// Currently affects only english characters
 	FSCANTREE_ALLOW_UNORDERED  = 0x00200000,
 	FSCANTREE_REGULAR_NAMES    = 0x00400000,
-	FSCANTREE_STOP_ON_ERROR    = 0x00800000
+	FSCANTREE_STOP_ON_ERROR    = 0x00800000,
+	FSCANTREE_RETRY_CHILD_ACCESS = 0x01000000
 };
 
 class ScanTree
@@ -83,6 +84,7 @@ class ScanTree
 		uint64_t UnixDevice{};
 		uint64_t UnixNode{};
 		bool InsideSymlink = false;
+		bool OpenDenied = false;
 		int Error = 0;
 
 		bool GetNext(FAR_FIND_DATA_EX *fdata, bool FilesFirst, bool StopOnError);
@@ -105,6 +107,7 @@ public:
 	bool GetNextName(FAR_FIND_DATA_EX *fdata, FARString &strFullName, const ExcludeEntry &exclude = {});
 
 	void SkipDir();
+	bool ChildOpenDenied() const;
 
 	bool IsDirSearchDone() const { return Flags.Check(FSCANTREE_SECONDDIRNAME); };
 	bool IsInsideSymlink() const { return !ScanDirStack.empty() && ScanDirStack.back().InsideSymlink; };

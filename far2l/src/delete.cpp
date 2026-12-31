@@ -219,6 +219,19 @@ static DeletionResult ShellDeleteDirectory(int ItemsCount, bool UpdateDiz, Panel
 					DR = ShellConfirmDirectoryDeletion(strFullName, Wipe);
 					if (DR == DELETE_SKIP)
 						ScTree.SkipDir();
+					else if (direct && DR == DELETE_YES && ScTree.ChildOpenDenied()) {
+						// rmdir can remove an unreadable empty child through its
+						// writable parent. On failure retain the enumeration error.
+						struct stat child{};
+						if (!sdc_lstat(strFullName.GetMB().c_str(), &child) && S_ISDIR(child.st_mode)
+								&& uint64_t(child.st_dev) == FindData.UnixDevice
+								&& uint64_t(child.st_ino) == FindData.UnixNode
+								&& apiRemoveDirectory(strFullName)) {
+							ScTree.SkipDir();
+							TreeList::DelTreeName(strFullName);
+							DR = DELETE_SUCCESS;
+						}
+					}
 				} else {
 					if ((FindData.dwFileAttributes & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_REPARSE_POINT))
 							== FILE_ATTRIBUTE_READONLY)

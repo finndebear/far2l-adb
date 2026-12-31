@@ -2380,6 +2380,36 @@ void ShellCopy::UnlockFrame()
 	FrameLocked = false;
 }
 
+static bool MoveLinkWithoutRename(const std::string &source, const std::string &target,
+		const struct stat &approved)
+{
+	char text[PATH_MAX + 1];
+	const auto length = sdc_readlink(source.c_str(), text, sizeof(text));
+	if (length < 0) return false;
+	if (static_cast<size_t>(length) == sizeof(text)) {
+		errno = ENAMETOOLONG;
+		return false;
+	}
+	text[length] = 0;
+	auto unchanged = [&]() {
+		struct stat current{};
+		if (sdc_lstat(source.c_str(), &current)) return false;
+		if (S_ISLNK(current.st_mode) && SameCopyVersion(approved, current)) return true;
+		errno = ESTALE;
+		return false;
+	};
+	// symlink never replaces an existing entry and preserves relative text.
+	if (!unchanged() || sdc_symlink(text, target.c_str())) return false;
+	char saved[sizeof(text)];
+	const auto actual = sdc_readlink(target.c_str(), saved, sizeof(saved));
+	if (actual < 0) return false;
+	if (actual != length || memcmp(text, saved, length)) {
+		errno = ESTALE;
+		return false;
+	}
+	return unchanged() && !sdc_unlink(source.c_str());
+}
+
 // Without exclusive rename, reserve a new directory with mkdir and let the normal
 // recursive mover populate it. EINVAL can also mean a move into a descendant.
 static bool CanCreateMoveDirectory(int error, const FAR_FIND_DATA_EX &source, const std::string &target)
@@ -3403,7 +3433,22 @@ COPY_CODES ShellCopy::ShellCopyOneFileNoRetry(const wchar_t *Src, const FAR_FIND
 
 			// Пытаемся переименовать, пока не отменят
 			for (;;) {
+				struct stat link{};
+				if (copy_sym_link && (sdc_lstat(strSrcFullName.GetMB().c_str(), &link) || !S_ISLNK(link.st_mode))) {
+					Message(Flags.ErrorMessageFlags, 1, Msg::Error, Msg::CannotCopy, Src, Msg::Ok);
+					return COPY_CANCEL;
+				}
 				BOOL SuccessMove = apiMoveFile(Src, strDestPath);
+				if (!SuccessMove && copy_sym_link && !SameName) {
+					const int error = WINPORT(GetLastError)();
+					if (error == EINVAL || error == ENOSYS || error == ENOTSUP) {
+						if (!MoveLinkWithoutRename(strSrcFullName.GetMB(), strDestPath.GetMB(), link)) {
+							Message(Flags.ErrorMessageFlags, 1, Msg::Error, Msg::CannotCopy, Src, Msg::Ok);
+							return COPY_CANCEL;
+						}
+						SuccessMove = TRUE;
+					}
+				}
 
 				if (SuccessMove) {
 					if (PointToName(strDestPath) == strDestPath.CPtr()

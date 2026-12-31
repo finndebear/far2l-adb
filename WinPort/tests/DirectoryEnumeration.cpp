@@ -331,6 +331,14 @@ namespace
 		std::unique_ptr<IFSNotify> watch(IFSNotify_Create(directory.string(), false, FSNW_NAMES_AND_STATS));
 		Require(watch && !watch->Check(), "register a clean directory watch");
 
+		const auto alias = fixture.path / "alias";
+		fs::create_directory_symlink(directory, alias);
+		std::unique_ptr<IFSNotify> viaLink(IFSNotify_Create(alias.string(), false, FSNW_NAMES_AND_STATS));
+		Require(viaLink && !viaLink->Check(), "watch a directory through a symlink");
+		fs::remove(alias);
+		fs::create_directory_symlink(fixture.path, alias);
+		Require(!viaLink->Reset(), "reject a retargeted directory symlink");
+
 		WriteFile(directory / "first");
 		Require(watch->Check(), "observe a previous change");
 		Require(watch->Reset() && !watch->Check(), "reuse the watch before reading the same directory");

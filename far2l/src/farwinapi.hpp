@@ -1,4 +1,5 @@
 #pragma once
+#include <cerrno>
 
 /*
 farwinapi.hpp
@@ -124,6 +125,10 @@ public:
 	FindFile(LPCWSTR Object, bool ScanSymLink = true, DWORD WinPortFindFlags = FIND_FILE_FLAG_NO_CUR_UP);	// FIND_FILE_FLAG_NO_CUR_UP is enforced
 	~FindFile();
 	bool Get(FAR_FIND_DATA_EX &FindData);
+	bool AccessDenied() const
+	{
+		return Handle == INVALID_HANDLE_VALUE && (err == EACCES || err == EPERM);
+	}
 
 private:
 	HANDLE Handle;

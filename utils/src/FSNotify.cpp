@@ -20,6 +20,7 @@
 #include <fcntl.h>
 
 #include "FSNotify.h"
+#include "ScopeHelpers.h"
 #include <utils.h>
 #include "../../WinPort/WinCompat.h"
 
@@ -108,7 +109,13 @@ public:
 		if (kevent(_fd, &event, 1, nullptr, 0, nullptr) == -1)
 			return;
 #else
-		if (stat(path.c_str(), &_identity) != 0 || !S_ISDIR(_identity.st_mode))
+#ifdef O_PATH
+		constexpr int access_mode = O_PATH;
+#else
+		constexpr int access_mode = O_RDONLY;
+#endif
+		FDScope directory(open(path.c_str(), access_mode | O_DIRECTORY | O_CLOEXEC));
+		if (!directory.Valid() || fstat(directory, &_identity) != 0)
 			return;
 		_fd = inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
 		if (_fd == -1)
@@ -117,7 +124,10 @@ public:
 		uint32_t mask = IN_ONLYDIR | IN_DELETE | IN_DELETE_SELF | IN_MOVE_SELF | IN_MOVED_FROM | IN_MOVED_TO | IN_CREATE;
 		if (what == FSNW_NAMES_AND_STATS)
 			mask |= IN_MODIFY | IN_ATTRIB;
-		if (inotify_add_watch(_fd, path.c_str(), mask) == -1)
+		// Register the exact directory described by _identity, even if a
+		// symlink in the original path changes while installing the watch.
+		const auto pinned = std::string("/proc/self/fd/") + std::to_string(int(directory));
+		if (inotify_add_watch(_fd, pinned.c_str(), mask) == -1)
 			return;
 #endif
 		_valid = SameDirectory();

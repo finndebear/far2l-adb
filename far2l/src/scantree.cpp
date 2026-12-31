@@ -39,6 +39,7 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "config.hpp"
 #include "pathmix.hpp"
 #include "processname.hpp"
+#include "sudo.h"
 
 ScanTree::ScanTree(int RetUpDir, int Recurse, int ScanJunction)
 {
@@ -129,6 +130,11 @@ void ScanTree::CheckForEnterSubdir(FAR_FIND_DATA_EX *fdata)
 	StartEnumSubdir();
 }
 
+bool ScanTree::ChildOpenDenied() const
+{
+	return ScanDirStack.size() > 1 && ScanDirStack.back().OpenDenied;
+}
+
 void ScanTree::StartEnumSubdir()
 {
 	if (!strFindPath.empty() && strFindPath.back() != LGOOD_SLASH)
@@ -154,6 +160,7 @@ void ScanTree::StartEnumSubdir()
 
 	ScanDirStack.back().Enumer.reset(
 			new FindFile(strFindPath.c_str(), Flags.Check(FSCANTREE_SCANSYMLINK), WinPortFindFlags));
+	ScanDirStack.back().OpenDenied = ScanDirStack.back().Enumer->AccessDenied();
 
 	strFindPath.pop_back();		// strip asterisk
 }
@@ -206,6 +213,22 @@ bool ScanTree::GetNextName(FAR_FIND_DATA_EX *fdata, FARString &strFullName, cons
 	for (;;) {
 		if (ScanDirStack.empty() || EnumerationError)
 			return false;
+
+		// The caller may have just restored search/read permission. Never
+		// restart a stream that has already returned entries.
+		if (Flags.Check(FSCANTREE_RETRY_CHILD_ACCESS) && ChildOpenDenied()) {
+			struct stat current{};
+			if (sdc_stat(Wide2MB(strFindPath.c_str()).c_str(), &current)) {
+				EnumerationError = errno;
+				return false;
+			}
+			if (uint64_t(current.st_dev) != ScanDirStack.back().UnixDevice
+					|| uint64_t(current.st_ino) != ScanDirStack.back().UnixNode) {
+				EnumerationError = ESTALE;
+				return false;
+			}
+			StartEnumSubdir();
+		}
 
 		if (!ScanDirStack.back().GetNext(fdata, Flags.Check(FSCANTREE_FILESFIRST),
 				Flags.Check(FSCANTREE_STOP_ON_ERROR))) {
