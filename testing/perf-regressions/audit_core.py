@@ -194,13 +194,21 @@ check('Exclusive symlink move fallback preserves link text and checks both names
 int replace=0;
 int timeError=0;
 int unlinkFault=0;
+bool failReadback=false;
 int sdc_lutimes(const char *p,const struct timeval tv[2]){
     if(replace==3)assert(!rename(p,"saved") && !symlink("replacement",p));
     if(timeError){errno=timeError;return -1;}
     return lutimes(p,tv);
 }
 int sdc_lstat(const char *p,struct stat *s){return lstat(p,s);}
-ssize_t sdc_readlink(const char *p,char *out,size_t size){return readlink(p,out,size);}
+ssize_t sdc_readlink(const char *p,char *out,size_t size){
+    if(failReadback && !strcmp(p,"to")){
+        failReadback=false;
+        errno=EIO;
+        return -1;
+    }
+    return readlink(p,out,size);
+}
 int sdc_unlink(const char *p){
     if(unlinkFault && !strcmp(p,"from")){
         if(unlinkFault==2)assert(!unlink(p)); // Removed, but the reply was lost.
@@ -236,6 +244,15 @@ int main(int argc,char **argv){
         char buffer[128]={};
         assert(readlink("to",buffer,sizeof(buffer))==ssize_t(strlen(text)) && !strcmp(text,buffer));
         assert(lstat("from",&original) && errno==ENOENT && !unlink("to"));
+    }
+    {
+        struct stat original{},current{};
+        assert(!symlink("folder","from") && !lstat("from",&original));
+        failReadback=true;
+        assert(!MoveLinkWithoutRename("from","to",original) && errno==EIO && !failReadback);
+        assert(!lstat("from",&current) && SameCopyVersion(original,current));
+        assert(lstat("to",&current) && errno==ENOENT);
+        assert(MoveLinkWithoutRename("from","to",original) && !unlink("to"));
     }
     for(int fault:{1,2,3,4}){
         struct stat original{};
