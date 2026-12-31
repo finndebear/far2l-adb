@@ -4,6 +4,16 @@ check('Core copy preserves hard links and keeps an existing destination until pu
 #include <fcntl.h>
 #include <unistd.h>
 #include <cerrno>
+#include <sys/stat.h>
+static bool fixedMode=false;
+static int tryMkdirAt(int parent,const char* name,mode_t mode){
+    int result=mkdirat(parent,name,mode);
+    if(!result && fixedMode){
+        fixedMode=false;
+        return fchmodat(parent,name,0755,0);
+    }
+    return result;
+}
 static bool noLinks=false;
 static int failDirectory=0;
 template<typename... Args>
@@ -31,7 +41,9 @@ static int tryLink(int from,const char *src,int to,const char *dst,int flags){
 #define write tryWrite
 #define fsync trySync
 #define openat tryOpenAt
+#define mkdirat tryMkdirAt
 #include "far2l/src/CopyDestination.hpp"
+#undef mkdirat
 #undef openat
 #undef fsync
 #undef write
@@ -225,6 +237,19 @@ int main(int argc, char** argv) {
         assert(!close(src) && !close(dst) && Read("linked")=="another writer" && Read("sibling")=="new");
     }
     assert(!mkdir("scratch",0700));
+    {
+        CopyDestination d;
+        fixedMode=true;
+        assert(d.Prepare("source","dest",false) && d.OverwriteInPlace());
+        assert(lstat(stageName.c_str(),&identity)<0 && errno==ENOENT);
+    }
+    for(bool fresh:{true,false}){
+        SaveDestination save;
+        fixedMode=true;
+        int fd=save.Open("fixed-mode",fresh);
+        assert(fd>=0 && save.InPlace() && write(fd,"saved",5)==5 && !close(fd));
+        assert(save.Publish() && Read("fixed-mode")=="saved");
+    }
     for(bool shared:{false,true}){
         std::ofstream("repair")<<"partial";
         if(shared)assert(!link("repair","repair-alias"));
@@ -409,7 +434,9 @@ int main(int argc, char** argv) {
         assert(actual_acl.entries[1].e_id==acl.entries[1].e_id);
         assert(!mkdir("default-acl",0700));
         std::ofstream("default-acl/item")<<"old";
-        assert(!setxattr("default-acl","system.posix_acl_default",&acl,sizeof(acl),0));
+        auto directory_acl=acl;
+        directory_acl.entries[0].e_perm=htole16(7);
+        assert(!setxattr("default-acl","system.posix_acl_default",&directory_acl,sizeof(directory_acl),0));
         for(bool fromSource:{false,true}){
             CopyDestination d;
             assert(d.Prepare("source","default-acl/item",false));

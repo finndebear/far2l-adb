@@ -1498,7 +1498,14 @@ int FileEditor::LoadFile(const wchar_t *Name, int &UserBreak)
 	bool Detect = false;
 	if (m_codepage == CP_AUTODETECT || IsUnicodeOrUtfCodePage(m_codepage)) {
 		bool bSignatureDetected = false;
-		Detect = GetFileFormat(EditFile, dwCP, &bSignatureDetected, Opt.EdOpt.AutoDetectCodePage != 0);
+		bool readError = false;
+		Detect = GetFileFormat(EditFile, dwCP, &bSignatureDetected, Opt.EdOpt.AutoDetectCodePage != 0, &readError);
+		if (readError) {
+			SysErrorCode = WINPORT(GetLastError)();
+			Flags.Set(FFILEEDIT_OPENFAILED);
+			EditFile.Close();
+			return FALSE;
+		}
 
 		// Проверяем поддерживается или нет задетектировання кодовая страница
 		if (Detect) {

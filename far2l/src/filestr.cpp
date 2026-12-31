@@ -717,8 +717,13 @@ static bool GetFileFormatByHeuristics(File &file, UINT &nCodePage, bool *readErr
 	if (!file.SetPointer(0, nullptr, FILE_BEGIN)) return false;
 	std::vector<BYTE> Buffer(0x8000);	// std::vector guarantees proper alignment (>=alignof(std::max_align_t))
 	DWORD ReadSize = 0;
-	bool ReadResult = file.Read(Buffer.data(), Buffer.size(), &ReadSize);
-	if (!file.SetPointer(0, nullptr, FILE_BEGIN) || !ReadResult) return false;
+	if (!file.Read(Buffer.data(), Buffer.size(), &ReadSize)) {
+		const auto error = WINPORT(GetLastError)();
+		file.SetPointer(0, nullptr, FILE_BEGIN);
+		WINPORT(SetLastError)(error);
+		return false;
+	}
+	if (!file.SetPointer(0, nullptr, FILE_BEGIN)) return false;
 	if (readError) *readError = false;
 	if (ReadSize < 2)
 		return false;

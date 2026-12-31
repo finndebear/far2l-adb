@@ -218,9 +218,14 @@ public:
 			}
 			struct stat created{}, held{};
 			if (fstatat(_parent, _directory.c_str(), &created, AT_SYMLINK_NOFOLLOW)) return false;
-			if (!S_ISDIR(created.st_mode) || created.st_uid != geteuid() || (created.st_mode & 0077)) {
+			if (!S_ISDIR(created.st_mode) || created.st_uid != geteuid()) {
 				errno = ESTALE;
 				return false;
+			}
+			// Fixed mount permissions can make a private workspace impossible.
+			if (created.st_mode & 0077) {
+				errno = EPERM;
+				return DiscardDirectory(created);
 			}
 			_stage = openat(_parent, _directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
 			if (!_stage.Valid() || fstat(_stage, &held)) return DiscardDirectory(created);
