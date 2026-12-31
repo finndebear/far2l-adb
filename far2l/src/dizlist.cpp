@@ -374,6 +374,29 @@ bool DizList::DeleteDiz(const wchar_t *Name)
 	return true;
 }
 
+bool DizList::RenameSaved(const wchar_t *Name)
+{
+	// The destination merge already removed this key. Retire only its
+	// pending edits, without issuing another deletion against a duplicate.
+	const int pos = GetDizPosEx(Name, nullptr);
+	if (pos < 0 || PartialWrite) return false;
+	const auto &row = DizData[pos];
+	const std::wstring_view key(row.DizText + row.NameStart, row.NameLength);
+	NameLess less;
+	size_t kept = 0, applied = 0;
+	for (size_t i = 0; i < Changes.size(); ++i) {
+		const auto &change = Changes[i];
+		if (change.record == pos || (!less(change.name, key) && !less(key, change.name))) continue;
+		if (i < FailedChanges) ++applied;
+		if (kept != i) Changes[kept] = std::move(Changes[i]);
+		++kept;
+	}
+	Changes.resize(kept);
+	FailedChanges = applied;
+	Modified = !Changes.empty();
+	return !Modified;
+}
+
 static bool DizWriteError(const wchar_t *path, const std::string &recovery = {})
 {
 	if (recovery.empty())

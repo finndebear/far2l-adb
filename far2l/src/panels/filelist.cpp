@@ -4027,6 +4027,13 @@ void FileList::FlushDiz()
 	}
 }
 
+void FileList::DizRenameSaved(const wchar_t *Name)
+{
+	if (PanelMode == NORMAL_PANEL && !PendingDizPath.IsEmpty() && PendingDizPath == strCurDir
+			&& Diz.RenameSaved(Name))
+		PendingDizPath.Clear();
+}
+
 void FileList::GetDizName(FARString &strDizName)
 {
 	if (PanelMode == NORMAL_PANEL)

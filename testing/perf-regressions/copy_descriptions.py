@@ -10,22 +10,27 @@ struct FARString:std::wstring{
     using std::wstring::wstring;
     bool IsEmpty()const{return empty();}
 };
-const wchar_t *PointToName(const FARString& s){return s.c_str()+s.rfind(L'/')+1;}
+const wchar_t *PointToName(const FARString& s){return s.c_str()+(s.rfind(L'/')+1);}
+int StrCmpI(const wchar_t* a,const FARString &b){return wcscasecmp(a,b.c_str());}
 struct List{
-    bool ok=true,saved=false,deleted=false,flushed=false;
+    bool ok=true,saved=false,deleted=false,flushed=false,renamed=false;
     bool Flush(const FARString&){flushed=true;return saved=ok;}
     void DeleteDiz(const FARString& name){assert(name==L"file");deleted=true;}
     void FlushDiz(){Flush(L"source");}
+    void DizRenameSaved(const FARString& name){assert(name==L"file");renamed=true;}
 };
 struct ShellCopy{
-    std::vector<FARString> PendingDizDeletes;
+    std::vector<FARString> PendingDizDeletes,PendingDizRenames;
     FARString strDestDizPath=L"dest",SourceDir=L"source";
+    FARString strRenamedName,strCopiedName;
+    const FARString &DizDestination(const FARString&) const;
     List DestDiz,SourceDiz;
     List *SrcPanel=&SourceDiz;
     bool Background=false;
+    void FinishDizMove(const FARString&,const FARString&);
     void FlushDiz();
 };
-''' + section('far2l/src/copy.cpp','void ShellCopy::FlushDiz()', 'void ShellCopy::Execute(') + r'''
+''' + section('far2l/src/copy.cpp','const FARString &ShellCopy::DizDestination(', 'void ShellCopy::Execute(') + r'''
 int main(){
     for(bool background:{false,true}){
         ShellCopy op;
@@ -41,6 +46,19 @@ int main(){
         op.PendingDizDeletes.emplace_back(name);
         op.FlushDiz();
         assert(op.SourceDiz.deleted && op.SourceDiz.flushed && op.PendingDizDeletes.empty());
+        ShellCopy rename;
+        rename.Background=background;
+        rename.strRenamedName=FARString(L"new");
+        assert(rename.DizDestination(name)==L"new");
+        rename.FinishDizMove(name,rename.DizDestination(name));
+        rename.DestDiz.ok=false;
+        rename.FlushDiz();
+        assert(!rename.SourceDiz.renamed && !rename.SourceDiz.deleted);
+        rename.DestDiz.ok=true;
+        rename.FinishDizMove(name,L"new");
+        rename.FlushDiz();
+        assert(rename.DestDiz.saved && rename.DestDiz.deleted && !rename.SourceDiz.deleted);
+        assert(rename.SourceDiz.renamed==!background && !rename.SourceDiz.flushed);
     }
 }
 ''')
@@ -165,6 +183,12 @@ int main(){
     disk.back().pop_back();
     assert(a.Flush(L"/same"));
     assert((disk==Entries{L"DUP next",L" next continuation",L"dup replacement"}));
+    disk={L"old text",L"keep original"};
+    assert(a.Read(L"/same") && a.AddDizText(L"old",L"retained") && a.AddDizText(L"keep",L"changed"));
+    failWrite=true;assert(!a.Flush(L"/same"));failWrite=false;
+    disk={L"OLD duplicate",L"keep original",L"new retained"};
+    assert(!a.RenameSaved(L"old") && a.Flush(L"/same"));
+    assert((disk==Entries{L"OLD duplicate",L"new retained",L"keep changed"}));
     disk={L"legacy old",L"c keep"};
     assert(a.Read(L"/same") && a.DeleteDiz(L"requested"));
     failWrite=true;assert(!a.Flush(L"/same"));

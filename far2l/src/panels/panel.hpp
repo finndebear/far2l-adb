@@ -301,6 +301,7 @@ public:
 	virtual void DeleteDiz(const wchar_t *Name){};
 	virtual void GetDizName(FARString &strDizName){};
 	virtual void FlushDiz(){};
+	virtual void DizRenameSaved(const wchar_t *Name) {}
 	virtual bool CopyDiz(const wchar_t *Name, const wchar_t *DestName, DizList *DestDiz){ return false; }
 	virtual int IsFullScreen() { return ViewSettings.FullScreen; };
 	virtual int IsDizDisplayed() { return FALSE; };

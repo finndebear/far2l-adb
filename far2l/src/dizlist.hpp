@@ -89,6 +89,7 @@ public:
 	void Reset();
 	const wchar_t *GetDizTextAddr(const wchar_t *Name, const int64_t FileSize);
 	bool DeleteDiz(const wchar_t *Name);
+	bool RenameSaved(const wchar_t *Name);
 	bool Flush(const wchar_t *Path, const wchar_t *DizName = nullptr);
 	bool AddDizText(const wchar_t *Name, const wchar_t *DizText);
 	bool CopyDiz(const wchar_t *Name, const wchar_t *DestName, DizList *DestDiz);
