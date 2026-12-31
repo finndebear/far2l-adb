@@ -48,7 +48,6 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "codepage.hpp"
 #include "cache.hpp"
 #include "CopyDestination.hpp"
-#include <set>
 
 bool DizList::NameLess::operator()(std::wstring_view a, std::wstring_view b) const
 {
@@ -77,6 +76,7 @@ void DizList::Reset()
 	FailedWrite.clear();
 	FailedChanges = 0;
 	PartialWrite = false;
+	RewriteVisible = false;
 	Changes.clear();
 	Index.clear();
 	if (DizData) {
@@ -381,33 +381,10 @@ bool DizList::Flush(const wchar_t *Path, const wchar_t *DizName)
 		} else if (!latest.Read(Path, nullptr, true)) {
 			return DizWriteError(Path);
 		}
-		// A failed sync or close can leave all edits visible. Compare only the
-		// affected records so another job adding an unrelated entry cannot
-		// cause a retry to delete the next duplicate.
-		auto affected = [&](size_t count) {
-			std::set<std::wstring_view, NameLess> keys;
-			for (size_t i = 0; i < count; ++i) {
-				keys.emplace(Changes[i].name);
-				if (Changes[i].record >= 0) {
-					const auto &row = DizData[Changes[i].record];
-					keys.emplace(row.DizText + row.NameStart, row.NameLength);
-				}
-			}
-			std::vector<std::wstring> records;
-			bool include = false;
-			for (int i = 0; i < latest.DizCount; ++i) {
-				const auto &row = latest.DizData[i];
-				if (row.Deleted) continue;
-				if (row.NameLength) {
-					const std::wstring_view key(row.DizText + row.NameStart, row.NameLength);
-					include = keys.count(key) || (key.back() == L'.' && keys.count(key.substr(0, key.size() - 1)));
-				}
-				if (include) records.emplace_back(row.DizText);
-			}
-			return records;
-		};
-		const size_t first = FailedChanges && (PartialWrite || affected(FailedChanges) == FailedWrite)
-				? FailedChanges : 0;
+		// Once a full rewrite reaches the named file, sync or close can still
+		// fail. Never replay that prefix: rereading normalizes trailing spaces
+		// and a repeated delete would remove the next duplicate.
+		const size_t first = FailedChanges;
 		if (first && latest.DizCount) latest.Modified = true;
 		// Replay edits in order. A surviving duplicate is not an update to a deleted record.
 		for (size_t index = first; index < Changes.size(); ++index) {
@@ -436,9 +413,8 @@ bool DizList::Flush(const wchar_t *Path, const wchar_t *DizName)
 				FailedWrite.clear();
 				for (int i = 0; i < latest.DizCount; ++i)
 					if (!latest.DizData[i].Deleted) FailedWrite.emplace_back(latest.DizData[i].DizText);
-			} else if (!PartialWrite) {
+			} else if (latest.RewriteVisible) {
 				FailedChanges = Changes.size();
-				FailedWrite = affected(FailedChanges);
 			}
 			return false;
 		}
@@ -533,6 +509,7 @@ bool DizList::Write(const wchar_t *Path, const wchar_t *DizName, bool repair)
 
 	if (AnyError || ((repair || !EmptyDiz || destination.InPlace()) && !destination.Publish())) {
 		PartialWrite = destination.Partial();
+		RewriteVisible = destination.RewriteVisible();
 		PartialVersion = destination.PartialVersion();
 		return DizWriteError(strDizFileName, destination.RecoveryPath());
 	}

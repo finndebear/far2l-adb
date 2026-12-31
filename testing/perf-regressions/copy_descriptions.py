@@ -57,6 +57,7 @@ bool DizList::Write(const wchar_t*,const wchar_t*,bool repair){
     }
     disk.clear();
     for(int i=0;i<DizCount;i++)if(!DizData[i].Deleted)disk.emplace_back(DizData[i].DizText);
+    RewriteVisible=failSync;
     return !failSync;
 }
 void DizList::GetDizName(FARString& name){name=L"descript.ion";}
@@ -101,6 +102,15 @@ int main(){
     assert(a.Read(L"/same") && a.AddDizText(L"dup",L"replacement") && a.AddRecord(L" tail"));
     assert(a.Flush(L"/same"));
     assert((disk==Entries{L"DUP next",L" next continuation",L"dup replacement",L" tail"}));
+    disk=original;
+    assert(a.Read(L"/same") && a.AddDizText(L"dup",L"replacement "));
+    failSync=true;
+    assert(!a.Flush(L"/same") && disk.back()==L"dup replacement ");
+    failSync=false;
+    // Read strips trailing spaces from every line before the retry.
+    disk.back().pop_back();
+    assert(a.Flush(L"/same"));
+    assert((disk==Entries{L"DUP next",L" next continuation",L"dup replacement"}));
     disk={L"legacy old",L"c keep"};
     assert(a.Read(L"/same") && a.DeleteDiz(L"requested"));
     failWrite=true;assert(!a.Flush(L"/same"));

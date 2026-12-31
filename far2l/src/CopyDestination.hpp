@@ -319,6 +319,7 @@ class SaveDestination
 	bool _new = false;
 	bool _repair = false;
 	bool _partial = false;
+	bool _rewrite_visible = false;
 	struct stat _partial_version{};
 
 	bool CopyContents(int input, int output)
@@ -376,6 +377,7 @@ class SaveDestination
 			return true;
 		}
 		if (_new && ours && !sdc_unlink(_path.c_str())) _partial = false;
+		else if (written && ours && !_partial) _rewrite_visible = true;
 		errno = error ? error : ESTALE;
 		return false;
 	}
@@ -433,6 +435,7 @@ public:
 
 	bool InPlace() const { return !_temporary.empty(); }
 	bool Partial() const { return _partial; }
+	bool RewriteVisible() const { return _rewrite_visible; }
 	const struct stat &PartialVersion() const { return _partial_version; }
 	const std::string &RecoveryPath() const { return _recovery; }
 };

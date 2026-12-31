@@ -70,6 +70,7 @@ private:
 	std::vector<std::wstring> FailedWrite;
 	size_t FailedChanges = 0;
 	bool PartialWrite = false;
+	bool RewriteVisible = false;
 	struct stat PartialVersion{};
 	bool CanRepair() const;
 

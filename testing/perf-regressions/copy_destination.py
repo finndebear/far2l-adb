@@ -221,6 +221,15 @@ int main(int argc, char** argv) {
         int fd=retry.Open("repair",false,&identity);
         assert(fd>=0 && write(fd,"final",5)==5 && !close(fd));
         assert(retry.Publish() && !retry.Partial() && Read("repair")=="final");
+        if(shared){
+            SaveDestination d;
+            fd=d.Open("repair",false);
+            assert(fd>=0 && write(fd,"visible",7)==7 && !close(fd));
+            failSyncAfter=1;
+            assert(!d.Publish() && errno==EIO && d.RewriteVisible() && !d.Partial());
+            failSyncAfter=-1;
+            assert(Read("repair")=="visible");
+        }
     }
     if(geteuid()!=0){
         assert(!mkdir("locked",0700));
