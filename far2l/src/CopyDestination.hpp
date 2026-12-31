@@ -262,12 +262,12 @@ public:
 			}
 			struct stat created{}, held{};
 			if (fstatat(_parent, _directory.c_str(), &created, AT_SYMLINK_NOFOLLOW)) return false;
-			if (!S_ISDIR(created.st_mode) || created.st_uid != geteuid()) {
+			if (!S_ISDIR(created.st_mode)) {
 				errno = ESTALE;
 				return false;
 			}
-			// Fixed mount permissions can make a private workspace impossible.
-			if (created.st_mode & 0077) {
+			// Fixed mount ownership or permissions can prevent private staging.
+			if (created.st_uid != geteuid() || (created.st_mode & 0077)) {
 				errno = EPERM;
 				return DiscardDirectory(created);
 			}

@@ -6,6 +6,15 @@ check('Core copy preserves hard links and keeps an existing destination until pu
 #include <cerrno>
 #include <sys/stat.h>
 static bool fixedMode=false;
+static bool fixedOwner=false;
+static int tryStatAt(int parent,const char* name,struct stat* st,int flags){
+    const int result=fstatat(parent,name,st,flags);
+    if(!result && fixedOwner && S_ISDIR(st->st_mode)){
+        fixedOwner=false;
+        st->st_uid=geteuid()==0 ? 1 : 0;
+    }
+    return result;
+}
 static int tryMkdirAt(int parent,const char* name,mode_t mode){
     int result=mkdirat(parent,name,mode);
     if(!result && fixedMode){
@@ -42,7 +51,9 @@ static int tryLink(int from,const char *src,int to,const char *dst,int flags){
 #define fsync trySync
 #define openat tryOpenAt
 #define mkdirat tryMkdirAt
+#define fstatat tryStatAt
 #include "far2l/src/CopyDestination.hpp"
+#undef fstatat
 #undef mkdirat
 #undef openat
 #undef fsync
@@ -262,6 +273,19 @@ int main(int argc, char** argv) {
         assert(!close(src) && !close(dst) && Read("linked")=="another writer" && Read("sibling")=="new");
     }
     assert(!mkdir("scratch",0700));
+    {
+        CopyDestination d;
+        fixedOwner=true;
+        assert(d.Prepare("source","dest",false) && d.OverwriteInPlace() && !d.Staged());
+        assert(!fixedOwner && lstat(stageName.c_str(),&identity)<0 && errno==ENOENT);
+    }
+    for(bool fresh:{true,false}){
+        SaveDestination save;
+        fixedOwner=true;
+        int fd=save.Open("fixed-owner",fresh);
+        assert(!fixedOwner && fd>=0 && save.InPlace() && write(fd,"saved",5)==5 && !close(fd));
+        assert(save.Publish() && Read("fixed-owner")=="saved");
+    }
     {
         CopyDestination d;
         fixedMode=true;
