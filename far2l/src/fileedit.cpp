@@ -2837,11 +2837,9 @@ FARString FileEditor::ComposeCacheName()
 
 void FileEditor::SaveToCache()
 {
-	EditorCacheParams cp;
-	m_editor->GetCacheParams(&cp);
-
-	if (!Flags.Check(FFILEEDIT_OPENFAILED))		//????
-	{
+	if (!Flags.Check(FFILEEDIT_OPENFAILED)) {
+		EditorCacheParams cp;
+		m_editor->GetCacheParams(&cp);
 		PosCache poscache{};
 		poscache.Param[0] = cp.Line;
 		poscache.Param[1] = cp.ScreenLine;
