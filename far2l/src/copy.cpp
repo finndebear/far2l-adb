@@ -2401,7 +2401,14 @@ static bool MoveLinkWithoutRename(const std::string &source, const std::string &
 	// symlink never replaces an existing entry and preserves relative text.
 	if (!unchanged() || sdc_symlink(text, target.c_str())) return false;
 	struct stat published{};
-	if (sdc_lstat(target.c_str(), &published)) return false;
+	// Retry the lookup, not symlink creation. Without a verified identity
+	// neither name can safely be removed after a persistent I/O failure.
+	bool retried = false;
+	while (sdc_lstat(target.c_str(), &published)) {
+		if (errno == EINTR) continue;
+		if (errno != EIO || retried) return false;
+		retried = true;
+	}
 	if (!S_ISLNK(published.st_mode)) {
 		errno = ESTALE;
 		return false;

@@ -195,12 +195,20 @@ int replace=0;
 int timeError=0;
 int unlinkFault=0;
 bool failReadback=false;
+int statFailures=0;
 int sdc_lutimes(const char *p,const struct timeval tv[2]){
     if(replace==3)assert(!rename(p,"saved") && !symlink("replacement",p));
     if(timeError){errno=timeError;return -1;}
     return lutimes(p,tv);
 }
-int sdc_lstat(const char *p,struct stat *s){return lstat(p,s);}
+int sdc_lstat(const char *p,struct stat *s){
+    if(statFailures && !strcmp(p,"to")){
+        --statFailures;
+        errno=EIO;
+        return -1;
+    }
+    return lstat(p,s);
+}
 ssize_t sdc_readlink(const char *p,char *out,size_t size){
     if(failReadback && !strcmp(p,"to")){
         failReadback=false;
@@ -253,6 +261,19 @@ int main(int argc,char **argv){
         assert(!lstat("from",&current) && SameCopyVersion(original,current));
         assert(lstat("to",&current) && errno==ENOENT);
         assert(MoveLinkWithoutRename("from","to",original) && !unlink("to"));
+    }
+    for(int failures:{1,2}){
+        struct stat original{};
+        assert(!symlink("../missing","from") && !lstat("from",&original));
+        statFailures=failures;
+        assert(MoveLinkWithoutRename("from","to",original)==(failures==1));
+        assert(!statFailures);
+        if(failures==2){
+            assert(errno==EIO && !unlink("from")); // No verified identity, keep both names.
+        }else assert(lstat("from",&original) && errno==ENOENT);
+        char buffer[32]={};
+        assert(readlink("to",buffer,sizeof(buffer))==10 && !strcmp(buffer,"../missing"));
+        assert(!unlink("to"));
     }
     for(int fault:{1,2,3,4}){
         struct stat original{};
