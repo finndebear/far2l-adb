@@ -97,6 +97,12 @@ enum {INVALID_HANDLE_VALUE=-1,ERROR_SUCCESS=0,NO_ERROR=0,ERROR_WRITE_FAULT=5,ERR
 int attempts=0, failure=0, seeks=0, calls=0, last=0;
 struct ApprovedDestination {int version=0;};
 static int version = 0, approvals = 0;
+static int sudoAttempts = 0;
+static bool sudoActive = false;
+struct SudoClientRegion {
+    SudoClientRegion(){assert(!sudoActive);sudoActive=true;++sudoAttempts;}
+    ~SudoClientRegion(){sudoActive=false;}
+};
 static bool denyRetryReplacement = false;
 vector<BYTE> bytes;
 int GetLastError(){return 42;}
@@ -112,12 +118,14 @@ struct file{
     DWORD set_position(UINT64){++seeks;return 0;}
     DWORD save(const map<UINT64,BYTE>&);
     static bool file_exist(const wchar_t*, ApprovedDestination& observed){
+        assert(sudoActive && sudoAttempts==version+1);
         observed.version=++version;
         return true;
     }
     const wchar_t* name(){return L"old";}
     int size(){return 2;}
     int save_as(const wchar_t*,int,void(*)(),void*,const ApprovedDestination *approved){
+        assert(sudoActive && sudoAttempts==version);
         assert(approved && approved->version==version && approvals==attempts+1);
         return ++attempts==1 ? failure:0;
     }
@@ -147,5 +155,6 @@ int main(){
     dialog();assert(dialogs==3 && approvals==2 && attempts==1);
     failure=ERROR_CANCELLED;attempts=dialogs=approvals=0;
     dialog();assert(dialogs==1 && approvals==1 && attempts==1);
+    assert(!sudoActive && sudoAttempts==version);
 }
 ''')
