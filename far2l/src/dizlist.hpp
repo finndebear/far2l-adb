@@ -37,6 +37,7 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include <map>
 #include <string_view>
+#include <sys/stat.h>
 
 struct DizRecord
 {
@@ -68,6 +69,9 @@ private:
 	std::vector<Change> Changes;
 	std::vector<std::wstring> FailedWrite;
 	size_t FailedChanges = 0;
+	bool PartialWrite = false;
+	struct stat PartialVersion{};
+	bool CanRepair() const;
 
 private:
 	int GetDizPos(const wchar_t *Name, int *TextPos);

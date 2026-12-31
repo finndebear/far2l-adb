@@ -24,12 +24,15 @@ int StrCmpNI(const wchar_t *a,const wchar_t *b,size_t n){return wcsncasecmp(a,b,
 int StrLength(const wchar_t *s){return wcslen(s);}
 bool IsSpace(wchar_t c){return c==L' ' || c==L'\t';}
 bool IsSpaceOrEos(wchar_t c){return !c || IsSpace(c);}
-int DizList::GetDizPosEx(const wchar_t *s,int *p){return GetDizPos(s,p);}
+int DizList::GetDizPosEx(const wchar_t *s,int *p){
+    return GetDizPos(wcscmp(s,L"requested") ? s : L"legacy",p);
+}
 std::mutex dispatch;
 template<class T,class F> T InterThreadCall(F action){std::lock_guard<std::mutex> lock(dispatch);return action();}
 using Entries=std::vector<std::wstring>;
 Entries disk{L"moved old",L"kept unchanged"};
-bool failWrite=false,failRead=false,failSync=false;
+bool failWrite=false,failRead=false,failSync=false,failPartial=false,untouched=true;
+bool DizList::CanRepair() const{return untouched;}
 int warnings=0;
 bool DizWriteError(const wchar_t*){++warnings;return false;}
 bool DizList::Read(const wchar_t*,const wchar_t*,bool){
@@ -42,6 +45,11 @@ bool DizList::Read(const wchar_t*,const wchar_t*,bool){
 }
 bool DizList::Write(const wchar_t*,const wchar_t*){
     if(failWrite)return false;
+    if(failPartial){
+        disk[1].insert(16384,7,L'x');
+        PartialWrite=true;
+        return false;
+    }
     disk.clear();
     for(int i=0;i<DizCount;i++)if(!DizData[i].Deleted)disk.emplace_back(DizData[i].DizText);
     return !failSync;
@@ -88,6 +96,20 @@ int main(){
     assert(a.Read(L"/same") && a.AddDizText(L"dup",L"replacement") && a.AddRecord(L" tail"));
     assert(a.Flush(L"/same"));
     assert((disk==Entries{L"DUP next",L" next continuation",L"dup replacement",L" tail"}));
+    disk={L"legacy old",L"c keep"};
+    assert(a.Read(L"/same") && a.DeleteDiz(L"requested"));
+    failWrite=true;assert(!a.Flush(L"/same"));
+    failWrite=false;assert(a.Flush(L"/same") && disk==Entries{L"c keep"});
+    const std::wstring large=L"b "+std::wstring(22000,L'y');
+    disk={L"a old",large,L"c keep"};
+    assert(a.Read(L"/same") && a.AddDizText(L"a",L"replacement"));
+    failPartial=true;
+    assert(!a.Flush(L"/same") && a.Modified && disk[1]!=large);
+    failPartial=false;untouched=false;
+    assert(!a.Flush(L"/same") && a.Modified);
+    untouched=true;
+    assert(a.AddDizText(L"d",L"added") && a.Flush(L"/same"));
+    assert((disk==Entries{large,L"c keep",L"a replacement",L"d added"}));
 }
 ''')
 

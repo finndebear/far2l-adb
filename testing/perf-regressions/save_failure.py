@@ -101,7 +101,7 @@ bool DizWriteError(const FARString&,const std::string& = {}){return false;}
 bool write_diz(bool deleted=false){
     FARString strDizFileName=L"desc";
     DWORD FileAttr=0;
-    bool Modified=true;
+    bool Modified=true,PartialWrite=false;struct stat PartialVersion{};
     std::vector<std::wstring> Changes;
     struct{struct{bool SaveInUTF=false,AnsiByDefault=false,SetHidden=false;} Diz;} Opt;
     struct{bool Deleted;int DizLength;const wchar_t* DizText;} DizData[]={{deleted,3,L"new"}};

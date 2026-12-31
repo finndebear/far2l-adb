@@ -76,6 +76,7 @@ void DizList::Reset()
 {
 	FailedWrite.clear();
 	FailedChanges = 0;
+	PartialWrite = false;
 	Changes.clear();
 	Index.clear();
 	if (DizData) {
@@ -317,8 +318,9 @@ bool DizList::DeleteDiz(const wchar_t *Name)
 	if (DizPos == -1)
 		return false;
 
-	Changes.push_back({Name, -1});
 	const auto &record = DizData[DizPos];
+	// GetDizPosEx may have matched a different spelling via the original code page.
+	Changes.push_back({std::wstring(record.DizText + record.NameStart, record.NameLength), -1});
 	auto it = Index.find(std::wstring_view(record.DizText + record.NameStart, record.NameLength));
 	if (it != Index.end()) Index.erase(it);
 	DizData[DizPos++].Deleted = true;
@@ -345,6 +347,18 @@ static bool DizWriteError(const wchar_t *path, const std::string &recovery = {})
 	return false;
 }
 
+bool DizList::CanRepair() const
+{
+	struct stat current{};
+	if (sdc_stat(strDizFileName.GetMB().c_str(), &current)) return false;
+	return current.st_dev == PartialVersion.st_dev && current.st_ino == PartialVersion.st_ino
+		&& current.st_size == PartialVersion.st_size && current.st_mode == PartialVersion.st_mode
+		&& current.st_mtim.tv_sec == PartialVersion.st_mtim.tv_sec
+		&& current.st_mtim.tv_nsec == PartialVersion.st_mtim.tv_nsec
+		&& current.st_ctim.tv_sec == PartialVersion.st_ctim.tv_sec
+		&& current.st_ctim.tv_nsec == PartialVersion.st_ctim.tv_nsec;
+}
+
 bool DizList::Flush(const wchar_t *Path, const wchar_t *DizName)
 {
 	if (!Modified) return true;
@@ -355,14 +369,32 @@ bool DizList::Flush(const wchar_t *Path, const wchar_t *DizName)
 	// No worker holds a filesystem lock while Far is displaying an error dialog.
 	return InterThreadCall<bool>([&]() {
 		DizList latest;
-		if (!latest.Read(Path, nullptr, true)) return DizWriteError(Path);
+		if (PartialWrite) {
+			// A partial overwrite may still parse as valid text. Rebuild from
+			// the complete merge, but do not overwrite a later external edit.
+			if (!CanRepair()) {
+				errno = ESTALE;
+				return DizWriteError(Path);
+			}
+			latest.strDizFileName = strDizFileName;
+			latest.OrigCodePage = OrigCodePage;
+			for (const auto &line : FailedWrite)
+				if (!latest.AddRecord(line.c_str())) return DizWriteError(Path);
+		} else if (!latest.Read(Path, nullptr, true)) {
+			return DizWriteError(Path);
+		}
 		// A failed sync or close can leave all edits visible. Compare only the
 		// affected records so another job adding an unrelated entry cannot
 		// cause a retry to delete the next duplicate.
 		auto affected = [&](size_t count) {
 			std::set<std::wstring_view, NameLess> keys;
-			for (size_t i = 0; i < count; ++i)
+			for (size_t i = 0; i < count; ++i) {
 				keys.emplace(Changes[i].name);
+				if (Changes[i].record >= 0) {
+					const auto &row = DizData[Changes[i].record];
+					keys.emplace(row.DizText + row.NameStart, row.NameLength);
+				}
+			}
 			std::vector<std::wstring> records;
 			bool include = false;
 			for (int i = 0; i < latest.DizCount; ++i) {
@@ -376,7 +408,8 @@ bool DizList::Flush(const wchar_t *Path, const wchar_t *DizName)
 			}
 			return records;
 		};
-		const size_t first = FailedChanges && affected(FailedChanges) == FailedWrite ? FailedChanges : 0;
+		const size_t first = FailedChanges && (PartialWrite || affected(FailedChanges) == FailedWrite)
+				? FailedChanges : 0;
 		if (first && latest.DizCount) latest.Modified = true;
 		// Replay edits in order. A surviving duplicate is not an update to a deleted record.
 		for (size_t index = first; index < Changes.size(); ++index) {
@@ -391,11 +424,27 @@ bool DizList::Flush(const wchar_t *Path, const wchar_t *DizName)
 				if (!latest.AddRecord(text)) return DizWriteError(Path);
 			}
 		}
+		if (PartialWrite && !CanRepair()) {
+			errno = ESTALE;
+			return DizWriteError(Path);
+		}
 		if (!latest.Write(Path, nullptr)) {
-			FailedChanges = Changes.size();
-			FailedWrite = affected(FailedChanges);
+			if (latest.PartialWrite) {
+				PartialWrite = true;
+				PartialVersion = latest.PartialVersion;
+				strDizFileName = latest.strDizFileName;
+				OrigCodePage = latest.OrigCodePage;
+				FailedChanges = Changes.size();
+				FailedWrite.clear();
+				for (int i = 0; i < latest.DizCount; ++i)
+					if (!latest.DizData[i].Deleted) FailedWrite.emplace_back(latest.DizData[i].DizText);
+			} else if (!PartialWrite) {
+				FailedChanges = Changes.size();
+				FailedWrite = affected(FailedChanges);
+			}
 			return false;
 		}
+		PartialWrite = false;
 		FailedWrite.clear();
 		FailedChanges = 0;
 		latest.GetDizName(strDizFileName);
@@ -483,8 +532,11 @@ bool DizList::Write(const wchar_t *Path, const wchar_t *DizName)
 		if (!DizFile.Close()) AnyError = true;
 	}
 
-	if (AnyError || ((!EmptyDiz || destination.InPlace()) && !destination.Publish()))
+	if (AnyError || ((!EmptyDiz || destination.InPlace()) && !destination.Publish())) {
+		PartialWrite = destination.Partial();
+		PartialVersion = destination.PartialVersion();
 		return DizWriteError(strDizFileName, destination.RecoveryPath());
+	}
 	if (!EmptyDiz) {
 		if (FileAttr == INVALID_FILE_ATTRIBUTES) {
 			FileAttr = FILE_ATTRIBUTE_ARCHIVE | (Opt.Diz.SetHidden ? FILE_ATTRIBUTE_HIDDEN : 0);

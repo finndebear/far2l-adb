@@ -5,12 +5,20 @@ check('Core copy preserves hard links and keeps an existing destination until pu
 #include <unistd.h>
 #include <cerrno>
 static bool noLinks=false;
+static int failAfter=-1;
+static ssize_t tryWrite(int fd,const void *data,size_t len){
+    if(failAfter==0){errno=ENOSPC;return -1;}
+    if(failAfter>0){--failAfter;len=1;}
+    return write(fd,data,len);
+}
 static int tryLink(int from,const char *src,int to,const char *dst,int flags){
     if(noLinks){errno=ENOTSUP;return -1;}
     return linkat(from,src,to,dst,flags);
 }
 #define linkat tryLink
+#define write tryWrite
 #include "far2l/src/CopyDestination.hpp"
+#undef write
 #undef linkat
 #include <cstdarg>
 #include <cassert>
@@ -190,6 +198,15 @@ int main(int argc, char** argv) {
         }
         assert(!recovery.empty() && Read(recovery.c_str())=="retry");
         assert(!chmod("locked/file",0600));
+        {
+            SaveDestination d;
+            int fd=d.Open("locked/file",false);
+            assert(fd>=0 && write(fd,"complete",8)==8 && !close(fd));
+            failAfter=1;
+            assert(!d.Publish() && d.Partial());
+            failAfter=-1;
+            assert(Read("locked/file")=="cpdated" && Read(d.RecoveryPath().c_str())=="complete");
+        }
         overwrite("locked/file");
         {
             SaveDestination d;

@@ -274,8 +274,10 @@ class SaveDestination
 	std::string _path, _temporary, _recovery;
 	struct stat _original{};
 	bool _new = false;
+	bool _partial = false;
+	struct stat _partial_version{};
 
-	static bool CopyContents(int input, int output)
+	bool CopyContents(int input, int output)
 	{
 		off_t size = 0;
 		char block[16384];
@@ -291,11 +293,14 @@ class SaveDestination
 					if (!written) errno = EIO;
 					return false;
 				}
+				_partial = true;
 				pos+= written;
 			}
 			size+= n;
 		}
-		return !ftruncate(output, size) && !fsync(output);
+		if (ftruncate(output, size)) return false;
+		_partial = false;
+		return !fsync(output);
 	}
 
 	bool CommitCopy(int input)
@@ -314,12 +319,13 @@ class SaveDestination
 		}
 		const bool written = CopyContents(input, output);
 		int error = written ? 0 : errno;
+		if (_partial && fstat(output, &_partial_version)) _partial_version = {};
 		if (close(output.Detach()) && !error) error = errno;
 		struct stat named{};
 		const bool ours = !sdc_lstat(_path.c_str(), &named)
 				&& named.st_dev == current.st_dev && named.st_ino == current.st_ino;
 		if (!error && ours) return true;
-		if (_new && ours) sdc_unlink(_path.c_str());
+		if (_new && ours && !sdc_unlink(_path.c_str())) _partial = false;
 		errno = error ? error : ESTALE;
 		return false;
 	}
@@ -367,5 +373,7 @@ public:
 	}
 
 	bool InPlace() const { return !_temporary.empty(); }
+	bool Partial() const { return _partial; }
+	const struct stat &PartialVersion() const { return _partial_version; }
 	const std::string &RecoveryPath() const { return _recovery; }
 };
