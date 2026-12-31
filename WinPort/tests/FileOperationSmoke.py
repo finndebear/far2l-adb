@@ -247,7 +247,9 @@ def check_trash(executable, root, source, target, replace):
         terminal.send(b"\x1b[19~")
         if replace:
             terminal.wait_for(b"Cannot delete the file", b"{ Skip } [ Cancel ]")
+            previous_reads = terminal.panel_reads(source)
             terminal.send(b"\r")
+            terminal.wait_panel_refresh(source, previous_reads)
         wait_until(terminal, moved.exists, "selected item in the test trash")
         if not replace:
             def completed():
