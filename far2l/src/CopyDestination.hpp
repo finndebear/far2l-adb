@@ -79,12 +79,28 @@ class CopyDestination
 		return false;
 	}
 
+	bool SameDirectory(const struct stat &held) const
+	{
+		struct stat named{};
+		if (fstatat(_parent, _directory.c_str(), &named, AT_SYMLINK_NOFOLLOW)) return false;
+		if (held.st_dev == named.st_dev && held.st_ino == named.st_ino) return true;
+		errno = ESTALE;
+		return false;
+	}
+
 	bool SameStage() const
 	{
-		struct stat held{}, named{};
-		return _stage.Valid() && !fstat(_stage, &held)
-			&& !fstatat(_parent, _directory.c_str(), &named, AT_SYMLINK_NOFOLLOW)
-			&& held.st_dev == named.st_dev && held.st_ino == named.st_ino;
+		struct stat held{};
+		return _stage.Valid() && !fstat(_stage, &held) && SameDirectory(held);
+	}
+
+	bool DiscardDirectory(const struct stat &created)
+	{
+		const int error = errno;
+		if (SameDirectory(created)) unlinkat(_parent, _directory.c_str(), AT_REMOVEDIR);
+		_stage.CheckedClose();
+		errno = error;
+		return false;
 	}
 
 	bool CloseWriter()
@@ -200,14 +216,25 @@ public:
 				if (errno == EEXIST) continue;
 				return false;
 			}
-			_stage = openat(_parent, _directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
-			struct stat dir{};
-			if (!_stage.Valid() || fstat(_stage, &dir) || dir.st_uid != geteuid()
-					|| (dir.st_mode & 0077) || !SameStage()) {
-				_stage.CheckedClose();
+			struct stat created{}, held{};
+			if (fstatat(_parent, _directory.c_str(), &created, AT_SYMLINK_NOFOLLOW)) return false;
+			if (!S_ISDIR(created.st_mode) || created.st_uid != geteuid() || (created.st_mode & 0077)) {
 				errno = ESTALE;
 				return false;
 			}
+			_stage = openat(_parent, _directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+			if (!_stage.Valid() || fstat(_stage, &held)) return DiscardDirectory(created);
+			if (held.st_dev != created.st_dev || held.st_ino != created.st_ino
+					|| held.st_uid != geteuid() || (held.st_mode & 0077)) {
+				errno = ESTALE;
+				return DiscardDirectory(created);
+			}
+			if (!SameDirectory(held)) return DiscardDirectory(created);
+#ifdef __APPLE__
+			// A replacement must not inherit the parent's ACL, even during
+			// serialization or if the staged image is retained for recovery.
+			if (dst.st_nlink && !ClearCopyACL(_stage)) return DiscardDirectory(created);
+#endif
 			create_new = true;
 			return true;
 		}
@@ -366,7 +393,13 @@ class SaveDestination
 		}
 		const bool written = CopyContents(input, output);
 		int error = written ? 0 : errno;
-		if (_partial && fstat(output, &_partial_version)) _partial_version = {};
+		while (_partial && fstat(output, &_partial_version)) {
+			if (errno == EINTR) continue;
+			// Block other readers of this inode even without a repairable version.
+			_partial_version = current;
+			_partial_version.st_size = -1;
+			break;
+		}
 		if (!error && fsync(output)) error = errno;
 		if (close(output.Detach()) && !error) error = errno;
 		struct stat named{};

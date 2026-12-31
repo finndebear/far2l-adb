@@ -5,6 +5,12 @@ check('Core copy preserves hard links and keeps an existing destination until pu
 #include <unistd.h>
 #include <cerrno>
 static bool noLinks=false;
+static int failDirectory=0;
+template<typename... Args>
+static int tryOpenAt(int parent,const char* name,int flags,Args... args){
+    if(failDirectory && (flags&O_DIRECTORY)){errno=failDirectory;return -1;}
+    return openat(parent,name,flags,args...);
+}
 static int failSyncAfter=-1;
 static int trySync(int fd){
     if(failSyncAfter==0){errno=EIO;return -1;}
@@ -24,7 +30,9 @@ static int tryLink(int from,const char *src,int to,const char *dst,int flags){
 #define linkat tryLink
 #define write tryWrite
 #define fsync trySync
+#define openat tryOpenAt
 #include "far2l/src/CopyDestination.hpp"
+#undef openat
 #undef fsync
 #undef write
 #undef linkat
@@ -115,6 +123,33 @@ int main(int argc, char** argv) {
         assert(fd>=0 && write(fd,"ok",2)==2 && !close(fd) && save.Publish() && Read("new")=="ok");
     }
     struct stat identity{};
+    for(int error:{EMFILE,EACCES}){
+        CopyDestination d;
+        failDirectory=error;
+        assert(d.Prepare("source","dest",false)==(error==EACCES));
+        assert(errno==error && d.OverwriteInPlace()==(error==EACCES));
+        failDirectory=0;
+        assert(lstat(stageName.c_str(),&identity)<0 && errno==ENOENT);
+    }
+#ifdef __APPLE__
+    assert(!mkdir("inherit",0700));
+    std::ofstream("inherit/old")<<"old";
+    assert(!system("chmod +a \"user:$(id -un) allow readattr,file_inherit,directory_inherit\" inherit"));
+    auto hasACL=[](int fd){
+        acl_t acl=acl_get_fd(fd);
+        if(!acl){assert(errno==ENOENT);return false;}
+        acl_entry_t entry;
+        bool present=acl_get_entry(acl,ACL_FIRST_ENTRY,&entry)==0;
+        acl_free(acl);
+        return present;
+    };
+    for(bool fresh:{true,false}){
+        SaveDestination save;
+        int fd=save.Open(fresh ? "inherit/new" : "inherit/old",fresh);
+        assert(fd>=0 && !save.InPlace() && hasACL(fd)==fresh && !close(fd));
+        assert(save.Publish());
+    }
+#endif
     noLinks=true;
     for(bool occupied:{false,true}){
         SaveDestination save;

@@ -17,6 +17,22 @@
 #include <sys/xattr.h>
 #endif
 
+#ifdef __APPLE__
+inline bool ClearCopyACL(int fd)
+{
+	acl_t acl = acl_get_fd(fd);
+	if (!acl) return errno == ENOENT || errno == ENOTSUP;
+	acl_free(acl);
+	acl = acl_init(0);
+	if (!acl) return false;
+	const int result = acl_set_fd(fd, acl);
+	const int error = errno;
+	acl_free(acl);
+	errno = error;
+	return result == 0;
+}
+#endif
+
 // The staged inode has fresh metadata. Restore the access policy and attributes
 // that an in-place overwrite of the original inode would have retained.
 inline bool PreserveCopyAttributes(int original, int staged, bool keep_mode, bool keep_xattrs)
@@ -30,11 +46,7 @@ inline bool PreserveCopyAttributes(int original, int staged, bool keep_mode, boo
 			if (errno == ENOTSUP) return true;
 			if (errno != ENOENT) return false;
 			// A clone or a child of an ACL-bearing directory can already have an ACL.
-			acl = acl_get_fd(staged);
-			if (!acl) return errno == ENOENT;
-			acl_free(acl);
-			acl = acl_init(0);
-			if (!acl) return false;
+			return ClearCopyACL(staged);
 		}
 		int rc = acl_set_fd(staged, acl);
 		acl_free(acl);

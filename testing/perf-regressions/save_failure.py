@@ -97,6 +97,7 @@ int WideCharToMultiByte(UINT,int,const wchar_t*,int,char* buf,int,void*,void*){
     if(buf)memcpy(buf,"new",4);
     return 4;
 }
+void DizRecordFailure(const struct stat&){}
 bool DizWriteError(const FARString&,const std::string& = {}){return false;}
 bool write_diz(bool deleted=false){
     FARString strDizFileName=L"desc";

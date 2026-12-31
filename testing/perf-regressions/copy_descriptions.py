@@ -35,8 +35,17 @@ bool failWrite=false,failRead=false,failSync=false,failPartial=false,untouched=t
 bool DizList::CanRepair() const{return untouched;}
 int warnings=0;
 bool DizWriteError(const wchar_t*){++warnings;return false;}
+struct stat version{};
+bool SameCopyVersion(const struct stat &a,const struct stat &b){
+    return a.st_dev==b.st_dev && a.st_ino==b.st_ino && a.st_size==b.st_size;
+}
+int testStat(int,struct stat *s){*s=version;return 0;}
+#define fstat testStat
+''' + section(f,'static std::mutex DizFailureMutex;', 'bool DizList::Read(') + r'''
+#undef fstat
 bool DizList::Read(const wchar_t*,const wchar_t*,bool){
     Reset();
+    if(!DizCanRead(0))return false;
     for(const auto &s:disk){
         if(!AddRecord(s.c_str()) || failRead)return false;
     }
@@ -53,6 +62,8 @@ bool DizList::Write(const wchar_t*,const wchar_t*,bool repair){
         else disk[1].insert(16384,7,L'x');
         PartialWrite=true;
         PartialVersion.st_size=7;
+        version=PartialVersion;
+        DizRecordFailure(version);
         return false;
     }
     disk.clear();
@@ -118,13 +129,19 @@ int main(){
     const std::wstring large=L"b "+std::wstring(22000,L'y');
     disk={L"a old",large,L"c keep"};
     assert(a.Read(L"/same") && a.AddDizText(L"a",L"replacement"));
+    assert(b.Read(L"/same") && b.AddDizText(L"other",L"job"));
     failPartial=true;
     assert(!a.Flush(L"/same") && a.Modified && disk[1]!=large);
-    failPartial=false;untouched=false;
+    failPartial=false;
+    const auto damaged=disk;
+    assert(!b.Flush(L"/same") && b.Modified && disk==damaged);
+    untouched=false;
     assert(!a.Flush(L"/same") && a.Modified);
     untouched=true;
     assert(a.AddDizText(L"d",L"added") && a.Flush(L"/same"));
     assert((disk==Entries{large,L"c keep",L"a replacement",L"d added"}));
+    assert(b.Flush(L"/same"));
+    assert((disk==Entries{large,L"c keep",L"a replacement",L"d added",L"other job"}));
     disk={L"last record"};
     assert(a.Read(L"/same") && a.DeleteDiz(L"last"));
     failPartial=true;

@@ -48,6 +48,7 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "codepage.hpp"
 #include "cache.hpp"
 #include "CopyDestination.hpp"
+#include <mutex>
 
 bool DizList::NameLess::operator()(std::wstring_view a, std::wstring_view b) const
 {
@@ -98,6 +99,41 @@ void DizList::PR_ReadingMsg()
 	Message(0, 0, L"", Msg::ReadingDiz);
 }
 
+// Other panels and background jobs may hold independent lists for this file.
+// Track damaged versions by inode so aliases cannot bypass the repair guard.
+static std::mutex DizFailureMutex;
+static std::map<std::pair<dev_t, ino_t>, struct stat> DizFailures;
+
+static void DizRecordFailure(const struct stat &version)
+{
+	std::lock_guard<std::mutex> lock(DizFailureMutex);
+	DizFailures[{version.st_dev, version.st_ino}] = version;
+}
+
+static void DizFinishRepair(const struct stat &version)
+{
+	std::lock_guard<std::mutex> lock(DizFailureMutex);
+	auto it = DizFailures.find({version.st_dev, version.st_ino});
+	if (it != DizFailures.end() && SameCopyVersion(it->second, version))
+		DizFailures.erase(it);
+}
+
+static bool DizCanRead(int fd)
+{
+	std::lock_guard<std::mutex> lock(DizFailureMutex);
+	if (DizFailures.empty()) return true;
+	struct stat current{};
+	if (fstat(fd, &current)) return false;
+	auto it = DizFailures.find({current.st_dev, current.st_ino});
+	if (it == DizFailures.end()) return true;
+	if (it->second.st_size >= 0 && !SameCopyVersion(current, it->second)) {
+		DizFailures.erase(it);
+		return true;
+	}
+	errno = ESTALE;
+	return false;
+}
+
 bool DizList::Read(const wchar_t *Path, const wchar_t *DizName, bool silent)
 {
 	Reset();
@@ -132,6 +168,7 @@ bool DizList::Read(const wchar_t *Path, const wchar_t *DizName, bool silent)
 			strDizFileName += PointToName(FindData.strFileName);
 			if (!DizFile.Open(strDizFileName, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING))
 				return false;
+			if (!DizCanRead(DizFile.Descriptor())) return false;
 			GetFileString GetStr(DizFile);
 			wchar_t *DizText;
 			int DizLength;
@@ -418,6 +455,7 @@ bool DizList::Flush(const wchar_t *Path, const wchar_t *DizName)
 			}
 			return false;
 		}
+		if (PartialWrite) DizFinishRepair(PartialVersion);
 		PartialWrite = false;
 		FailedWrite.clear();
 		FailedChanges = 0;
@@ -511,6 +549,8 @@ bool DizList::Write(const wchar_t *Path, const wchar_t *DizName, bool repair)
 		PartialWrite = destination.Partial();
 		RewriteVisible = destination.RewriteVisible();
 		PartialVersion = destination.PartialVersion();
+		// Record this before displaying a dialog that can dispatch other jobs.
+		if (PartialWrite) DizRecordFailure(PartialVersion);
 		return DizWriteError(strDizFileName, destination.RecoveryPath());
 	}
 	if (!EmptyDiz) {
