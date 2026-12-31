@@ -67,18 +67,29 @@ ssize_t test_read(int f,void *b,size_t n){
 #define read test_read
 #define fstat(fd,st) test_fstat(fd,st)
 #define stat(path,st) test_stat(path,st)
-static bool failOnce;
+static int syncError;
+static bool failPublish;
 static int syncFile(int fd) {
-    if (failOnce) {
-        failOnce = false;
-        errno = EIO;
+    if (syncError) {
+        errno = syncError;
+        syncError = 0;
         return -1;
     }
     return fsync(fd);
 }
+static int test_rename(const char *from, const char *to) {
+    if (failPublish) {
+        failPublish = false;
+        errno = EACCES;
+        return -1;
+    }
+    return ::rename(from, to);
+}
+#define rename test_rename
 #define fsync syncFile
 #include "utils/src/KeyFileHelper.cpp"
 #undef fsync
+#undef rename
 #undef stat
 #undef fstat
 #include "utils/src/ScopeHelpers.cpp"
@@ -136,6 +147,12 @@ void checkINI(){
     assert(w.Save());
     w.SetString("Display","Title","final");
     const auto previous=contents("settings.ini");
+    syncError=ENOSPC;
+    expect(!w.Save() && !syncError && contents("settings.ini")==previous,
+           "retain previous settings after sync failure");
+    failPublish=true;
+    expect(!w.Save() && !failPublish && contents("settings.ini")==previous,
+           "retain previous settings after rename failure");
     failClose=true;
     const bool saved=w.Save();
     failClose=false;
@@ -145,6 +162,17 @@ void checkINI(){
         auto n=child.path().filename().string();
         if(n.find(temp)==0)assert(n==temp+"1" || n==temp+"2");
     }
+    // Exhaust the collision budget without giving the save ownership of any name.
+    const auto first = s_tmp_uniq.load() + 1;
+    for (unsigned i=0; i<32; ++i)
+        std::ofstream(temp + std::to_string(first+i)) << "occupied";
+    w.SetString("Display", "Title", "after collisions");
+    assert(!w.Save());
+    assert(KeyFileReadHelper("settings.ini").GetString("Display","Title")=="final");
+    for (unsigned i=0; i<32; ++i)
+        assert(contents(temp + std::to_string(first+i)) == "occupied");
+    assert(w.Save(true));
+    assert(KeyFileReadHelper("settings.ini").GetString("Display","Title")=="after collisions");
 }
 void checkPositions(FilePositionCacheKind kind){
     auto &enabled=kind==FPCK_VIEWER?Opt.ViOpt.SavePos:Opt.EdOpt.SavePos;
@@ -170,9 +198,9 @@ void checkPositions(FilePositionCacheKind kind){
     {
         FilePositionCache retry(kind);
         retry.ResetPosition(L"other");
-        failOnce=true;
+        syncError=EIO;
     }
-    expect(!failOnce && !KeyFileReadHelper("pos.ini").HasSection("other"),
+    expect(!syncError && !KeyFileReadHelper("pos.ini").HasSection("other"),
            "enabled cache retries one failed save at shutdown");
     for(int count:{0,1,3,-20,INT_MAX}){
         Opt.MaxPositionCache=count;

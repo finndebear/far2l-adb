@@ -25,13 +25,14 @@ check('Mount lookup uses directory boundaries and rejects out-of-date observatio
 #include "far2l/src/mix/MountInfo.h"
 
 // Dispatch the same worker body synchronously before or after the constructor deadline.
-static bool delayed=false, failStart=false;
+static bool menuTest=false, delayed=false, failStart=false;
 class Threaded {
     static inline std::vector<Threaded*> pending;
 public:
     virtual ~Threaded()=default;
     virtual void* ThreadProc()=0;
     bool StartThread(bool){
+        assert(menuTest); // Path lookups must not start location menu workers.
         if(failStart) return false;
         if(delayed)pending.push_back(this);
         else {ThreadProc();delete this;}
@@ -72,11 +73,19 @@ int main(int argc,char** argv){
     assert(mounts.GetFileSystem("/data")=="nfs");
     assert(mounts.GetFileSystem("/data/a")=="nfs");
     assert(mounts.GetFileSystem("/data/app/x")=="tmpfs");
+    assert(mounts.GetFileSystemMountPoint(L"/") == "/");
+    assert(mounts.GetFileSystemMountPoint(L"/data/app") == "/data/app");
+    assert(mounts.GetFileSystemMountPoint(L"/data/app/dir") == "/data/app");
+    assert(mounts.GetFileSystemMountPoint(L"/database/a") == "/");
+    assert(mounts.GetFileSystem("/data/apple") == "nfs");
+    assert(!mounts.IsMultiThreadFriendly("/data/apple"));
+    assert(mounts.IsMultiThreadFriendly("/data/app/dir"));
     int errors=0;
     if(mounts.GetFileSystem("/database/a")!="rootfs")++errors;
     if(mounts.GetFileSystemMountPoint(L"/data/apple")!="/data")++errors;
     if(!mounts.IsMultiThreadFriendly("/database/a"))++errors;
     // A failed launch must balance its pending count before the next menu.
+    menuTest=true;
     failStart=true;
     auto points = std::make_shared<Mountpoints>();
     points->resize(1);
@@ -111,11 +120,29 @@ int main(int argc,char** argv){
     Threaded::complete();
     assert(s_mount_info_threads.load()==0);
     assert(!reopened.Enum()[0].bad && reopened.Enum()[0].avail==4*1024);
+    menuTest=false;
+
+    // A longer match can precede its parent. A truncated intervening line
+    // must not hide valid records that follow it.
+    std::ofstream("fixture")<<"tmpfs /data/app tmpfs\nremote /bad\nremote /data nfs\ntmpfs / rootfs\n";
+    MountInfo reversed;
+    assert(reversed.Enum().size()==3);
+    assert(reversed.GetFileSystem("/data/app/dir")=="tmpfs");
+    assert(reversed.GetFileSystemMountPoint(L"/data/apple")=="/data");
+    assert(reversed.GetFileSystemMountPoint(L"/bad/file")=="/");
+    assert(!reversed.IsMultiThreadFriendly("/data/apple"));
     std::ofstream("fixture")<<"remote /incomplete\ntmpfs / rootfs\n";
     try {
         MountInfo damaged;
         if(damaged.Enum().size()!=1 || damaged.Enum()[0].path!="/")++errors;
     } catch(const std::out_of_range&){++errors;}
+    // Without a root record, a sibling must fall back to statfs, not /data.
+    std::ofstream("fixture")<<"remote /data nfs\n";
+    MountInfo partial;
+    assert(partial.GetFileSystem("/database").empty());
+    assert(partial.GetFileSystemMountPoint(L"/database").empty());
+    assert(partial.IsMultiThreadFriendly("/database"));
+    assert(partial.GetFileSystem("/data/")=="nfs");
     std::cerr<<"Incorrect mount results: "<<errors<<std::endl;
     assert(!errors);
 }

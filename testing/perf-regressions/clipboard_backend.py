@@ -149,11 +149,20 @@ struct TTYFar2lClipboardBackend {
     int opened=0;
     bool OnClipboardOpen(){++opened;return true;}
     void OnClipboardClose(){--opened;}
+    bool emptyText=false;
+    void *OnClipboardGetData(UINT);
+    void *InnerClipboardGetData(UINT format, uint32_t &length) {
+        if (format != CF_TEXT || !emptyText) return nullptr;
+        length=1;
+        return ClipboardAllocFromZeroTerminatedString("");
+    }
     void* OnClipboardSetData(UINT,void*);
 };
 void *TTYFar2lClipboardBackend::SetDataThread::ThreadProc(){abort();}
 ''' + section(tty+'.cpp','TTYFar2lClipboardBackend::SetDataThread::SetDataThread(',
-              'void TTYFar2lClipboardBackend::OnSetDataThreadComplete(') + r'''
+              'void TTYFar2lClipboardBackend::OnSetDataThreadComplete(') +
+      section(tty+'.cpp','void *TTYFar2lClipboardBackend::OnClipboardGetData(',
+              'void *TTYFar2lClipboardBackend::InnerClipboardGetData(') + r'''
 int main(){
     signal(SIGPIPE,SIG_IGN); // FarAppMain
     int errors=0;
@@ -174,6 +183,12 @@ int main(){
     assert(fs.OnClipboardSetData(0xc010,text));
     assert(fs.OnClipboardIsFormatAvailable(0xc010) && !fs.OnClipboardIsFormatAvailable(CF_TEXT));
     TTYFar2lClipboardBackend remote;
+    assert(!remote.OnClipboardGetData(CF_UNICODETEXT));
+    remote.emptyText=true;
+    auto emptyWide=remote.OnClipboardGetData(CF_UNICODETEXT);
+    assert(emptyWide && WINPORT(ClipboardSize)(emptyWide)==sizeof(wchar_t));
+    assert(!*static_cast<wchar_t *>(emptyWide));
+    WINPORT(ClipboardFree)(emptyWide);
     if(remote.OnClipboardSetData(CF_UNICODETEXT,wide) || remote.opened || remote._set_data_thread) ++errors;
     SDL gui;
     for(int status:{-1,0}) {
