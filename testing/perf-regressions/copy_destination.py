@@ -1,7 +1,18 @@
 from common import check
 
 check('Core copy preserves hard links and keeps an existing destination until publication', r'''
+#include <fcntl.h>
+#include <unistd.h>
+#include <cerrno>
+static bool noLinks=false;
+static int tryLink(int from,const char *src,int to,const char *dst,int flags){
+    if(noLinks){errno=ENOTSUP;return -1;}
+    return linkat(from,src,to,dst,flags);
+}
+#define linkat tryLink
 #include "far2l/src/CopyDestination.hpp"
+#undef linkat
+#include <cstdarg>
 #include <cassert>
 #include <fstream>
 #include <iterator>
@@ -17,7 +28,33 @@ check('Core copy preserves hard links and keeps an existing destination until pu
 #endif
 
 static bool fail_mode = false;
-int sdc_open(const char* path, int flags, ...) { return open(path, flags); }
+std::string stageName;
+void RandomStringAppend(std::string &name, size_t, size_t, unsigned){
+    static unsigned i=0;
+    name+=std::to_string(++i);
+    stageName=name;
+}
+std::string InMyTemp(const char*){return "scratch";}
+int RenameNoReplaceAt(int,const char*,int,const char*){errno=ENOSYS;return -1;}
+void FDScope::CheckedClose(){if(Valid())close(Detach());}
+void Stage(CopyDestination &copy,const char* text,mode_t mode=0644){
+    int fd=copy.OpenStage(0600);
+    assert(fd>=0 && write(fd,text,strlen(text))==ssize_t(strlen(text)));
+    assert(!fchmod(fd,mode) && !close(fd));
+}
+static bool grantCreate=false;
+int sdc_open(const char* path, int flags, ...) {
+    if(!(flags&O_CREAT)) return open(path, flags);
+    va_list args;
+    va_start(args,flags);
+    unsigned mode=va_arg(args,unsigned);
+    va_end(args);
+    if(grantCreate){
+        assert(flags&O_EXCL);
+        assert(!chmod("locked",0700));
+    }
+    return open(path,flags,mode);
+}
 int sdc_chown(const char* path, uid_t uid, gid_t gid) { return chown(path, uid, gid); }
 int sdc_fchmod(int fd, mode_t mode) {
     if (fail_mode) { errno = EPERM; return -1; }
@@ -26,6 +63,7 @@ int sdc_fchmod(int fd, mode_t mode) {
 FDScope::~FDScope() { if (Valid()) close(Detach()); }
 int sdc_stat(const char* p, struct stat* st) { return stat(p, st); }
 int sdc_lstat(const char* p, struct stat* st) { return lstat(p, st); }
+char *sdc_realpath(const char* p,char* out) {return realpath(p,out);}
 int sdc_unlink(const char* p) { return unlink(p); }
 int sdc_rmdir(const char* p) { return rmdir(p); }
 int sdc_mkdir(const char* p, mode_t mode) { return mkdir(p, mode); }
@@ -51,15 +89,132 @@ int main(int argc, char** argv) {
     }
     assert(Read("source") == "source");
     {
+        SaveDestination save;
+        int fd=save.Open("new",true);
+        assert(fd>=0 && write(fd,"ok",2)==2 && !close(fd) && save.Publish() && Read("new")=="ok");
+    }
+    struct stat identity{};
+    noLinks=true;
+    for(bool occupied:{false,true}){
+        SaveDestination save;
+        int fd=save.Open("without-links",true);
+        assert(fd>=0 && write(fd,"complete",8)==8 && !close(fd));
+        if(occupied)std::ofstream("without-links")<<"competitor";
+        assert(save.Publish()==!occupied);
+        assert(Read("without-links")==(occupied ? "competitor" : "complete"));
+        assert(!unlink("without-links"));
+    }
+    noLinks=false;
+    assert(!stat("dest",&identity));
+    {
+        CopyDestination copy;
+        assert(!copy.Prepare("source","dest",false,identity.st_dev,identity.st_ino+1,true));
+    }
+    {
+        CopyDestination copy;
+        assert(copy.Prepare("source","dest",false));
+        Stage(copy,"pending");
+        assert(!rename(stageName.c_str(),"moved"));
+        assert(!mkdir("unrelated",0700));
+        std::ofstream("unrelated/item")<<"leave alone";
+        assert(!symlink("unrelated",stageName.c_str()));
+        assert(!copy.PublishFile("dest",false,false) && Read("dest")=="previous");
+    }
+    assert(Read("unrelated/item")=="leave alone" && !rmdir("moved") && !unlink(stageName.c_str()));
+    std::ofstream("portable")<<"shared";
+    assert(!link("portable","other") && !lstat("portable",&identity));
+    {
+        CopyDestination copy;
+        assert(copy.ReplaceLink("source","portable",identity));
+        assert(Read("portable")=="source" && Read("other")=="shared");
+    }
+    {
+        CopyDestination copy;
+        assert(copy.Prepare("source","dest",false));
+        Stage(copy,"setuid",04555);
+        assert(copy.PublishFile("dest",true,true));
+        assert(!stat("dest",&identity) && (identity.st_mode & 07777)==04555);
+        assert(!chmod("dest",0644));
+        std::ofstream("dest")<<"previous";
+    }
+    auto overwrite=[](const char *name){
+        CopyDestination copy;
+        assert(copy.Prepare("source",name,false) && copy.OverwriteInPlace());
+        int src=open("source",O_RDONLY), dst=open(name,O_WRONLY);
+        assert(src>=0 && dst>=0 && copy.BeginOverwrite(src,dst,name));
+        assert(write(dst,"new",3)==3 && !close(src) && !close(dst));
+        assert(copy.PublishFile(name,false,false));
+    };
+    std::ofstream("linked")<<"previous";
+    assert(!symlink("linked","via-link"));
+    {
+        CopyDestination copy;
+        assert(copy.Prepare("source","via-link",false) && copy.create_new);
+        Stage(copy,"through link");
+        assert(copy.PublishFile("via-link",false,false));
+        struct stat linkInfo{};
+        assert(!lstat("via-link",&linkInfo) && S_ISLNK(linkInfo.st_mode));
+        assert(Read("linked")=="through link");
+    }
+    assert(!link("linked","sibling"));
+    overwrite("via-link");
+    assert(Read("linked")=="new" && Read("sibling")=="new");
+    {
+        CopyDestination copy;
+        assert(copy.Prepare("source","linked",false) && copy.OverwriteInPlace());
+        int src=open("source",O_RDONLY), dst=open("linked",O_WRONLY);
+        assert(!unlink("linked"));
+        std::ofstream("linked")<<"another writer";
+        assert(!copy.BeginOverwrite(src,dst,"linked"));
+        assert(!close(src) && !close(dst) && Read("linked")=="another writer" && Read("sibling")=="new");
+    }
+    if(geteuid()!=0){
+        assert(!mkdir("locked",0700));
+        std::ofstream("locked/file")<<"old";
+        assert(!chmod("locked",0500));
+        assert(!mkdir("scratch",0700));
+        {
+            SaveDestination d;
+            int fd=d.Open("locked/file",false);
+            assert(fd>=0 && d.InPlace() && write(fd,"updated",7)==7 && !close(fd));
+            assert(Read("locked/file")=="old" && d.Publish() && Read("locked/file")=="updated");
+        }
+        std::string recovery;
+        {
+            SaveDestination d;
+            int fd=d.Open("locked/file",false);
+            assert(fd>=0 && write(fd,"retry",5)==5 && !close(fd));
+            assert(!chmod("locked/file",0400));
+            assert(!d.Publish() && Read("locked/file")=="updated");
+            recovery=d.RecoveryPath();
+        }
+        assert(!recovery.empty() && Read(recovery.c_str())=="retry");
+        assert(!chmod("locked/file",0600));
+        overwrite("locked/file");
+        {
+            SaveDestination d;
+            int fd=d.Open("locked/new",true);
+            assert(fd>=0 && write(fd,"ok",2)==2 && !close(fd));
+            grantCreate=true;
+            assert(d.Publish() && Read("locked/new")=="ok");
+            grantCreate=false;
+        }
+        assert(!chmod("locked",0700) && Read("locked/file")=="new");
+        std::ofstream("write-only")<<"old";
+        assert(!chmod("write-only",0200));
+        overwrite("write-only");
+        assert(!chmod("write-only",0600) && Read("write-only")=="new");
+    }
+    {
         CopyDestination copy;
         assert(copy.Prepare("source", "dest", false) && copy.create_new);
-        std::ofstream(copy.StagingPath()) << "partial";
+        Stage(copy,"partial");
     }
     assert(Read("dest") == "previous");
     {
         CopyDestination copy;
         assert(copy.Prepare("source", "dest", false));
-        std::ofstream(copy.StagingPath()) << "complete";
+        Stage(copy,"complete");
         assert(rename("dest", "saved") == 0);
         std::ofstream("dest") << "new owner";
         assert(!copy.PublishFile("dest", false, false) && errno == EEXIST);
@@ -93,7 +248,7 @@ int main(int argc, char** argv) {
     {
         CopyDestination copy;
         assert(copy.Prepare("source", "dest", false));
-        std::ofstream(copy.StagingPath()) << "blocked";
+        Stage(copy,"blocked");
         fail_mode = true;
         assert(!copy.PublishFile("dest", false, false));
         fail_mode = false;
@@ -102,7 +257,7 @@ int main(int argc, char** argv) {
     {
         CopyDestination copy;
         assert(copy.Prepare("source", "dest", false));
-        std::ofstream(copy.StagingPath()) << "complete";
+        Stage(copy,"complete");
         assert(copy.PublishFile("dest", false, false));
     }
     assert(Read("dest") == "complete");
@@ -126,8 +281,7 @@ int main(int argc, char** argv) {
     {
         CopyDestination copy;
         assert(copy.Prepare("source", "dest", false));
-        std::ofstream(copy.StagingPath()) << "readonly";
-        assert(chmod(copy.StagingPath().c_str(), 0444) == 0);
+        Stage(copy,"readonly",0444);
         assert(copy.PublishFile("dest", true, true));
         assert(stat("dest", &st) == 0 && (st.st_mode & 0777) == 0444);
     }

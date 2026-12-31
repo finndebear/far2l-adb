@@ -88,7 +88,8 @@ inline bool PreserveCopyAttributes(int original, int staged, bool keep_mode, boo
 		for (int ns : {EXTATTR_NAMESPACE_USER, EXTATTR_NAMESPACE_SYSTEM}) {
 			ssize_t size = extattr_list_fd(original, ns, nullptr, 0);
 			if (size < 0) {
-				if (errno == ENOTSUP) continue;
+				if (errno == ENOTSUP || (ns == EXTATTR_NAMESPACE_SYSTEM
+						&& (errno == EPERM || errno == EACCES))) continue;
 				return false;
 			}
 			std::vector<unsigned char> names(size);

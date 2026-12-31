@@ -214,6 +214,7 @@ class FileList : public Panel
 private:
 	class FileFilter *Filter;
 	DizList Diz;
+	FARString PendingDizPath;
 	int DizRead;
 	/*
 		$ 09.11.2001 IS

@@ -32,6 +32,9 @@ class Terminal:
             environment["FAR2L_TEST_ENUMERATION"] = mode
         if extra_environment:
             environment.update(extra_environment)
+        # A fresh profile selects its UI language from LC_CTYPE after parsing -set.
+        locale = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
+        environment.update(LC_ALL=locale, LANG=locale, LANGUAGE="en")
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))

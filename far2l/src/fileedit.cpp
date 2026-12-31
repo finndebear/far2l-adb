@@ -1542,6 +1542,9 @@ int FileEditor::LoadFile(const wchar_t *Name, int &UserBreak)
 
 	while ((GetCode = GetStr.GetString(&Str, m_codepage, StrLength))) {
 		if (GetCode == -1) {
+			SysErrorCode = WINPORT(GetLastError)();
+			m_editor->EndBulkLoad();
+			Flags.Set(FFILEEDIT_OPENFAILED);
 			EditFile.Close();
 			return FALSE;
 		}
@@ -1998,16 +2001,12 @@ int FileEditor::SaveFile(const wchar_t *Name, int Ask, bool bSaveAs, int TextFor
 
 			const bool staged = NewFile || Flags.Check(FFILEEDIT_NEW);
 			SaveDestination destination;
-			FARString writePath = Name;
-			if (staged) {
-				if (!destination.Prepare(writePath.GetMB(), NewFile))
-					throw static_cast<DWORD>(errno);
-				writePath = StrMB2Wide(destination.WritePath()).c_str();
-			}
 			{
 				File EditFile;
-				bool EditFileOpened = EditFile.Open(writePath, GENERIC_WRITE, FILE_SHARE_READ, nullptr,
-						staged ? CREATE_NEW : OPEN_ALWAYS, FILE_ATTRIBUTE_ARCHIVE | FILE_FLAG_SEQUENTIAL_SCAN);
+				bool EditFileOpened = staged
+						? EditFile.AdoptLocalDescriptor(destination.Open(FARString(Name).GetMB(), NewFile, false))
+						: EditFile.Open(Name, GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+								OPEN_ALWAYS, FILE_ATTRIBUTE_ARCHIVE | FILE_FLAG_SEQUENTIAL_SCAN);
 				if (!staged && !EditFileOpened
 						&& (WINPORT(GetLastError)() == ERROR_NOT_SUPPORTED
 								|| WINPORT(GetLastError)() == ERROR_CALL_NOT_IMPLEMENTED)) {

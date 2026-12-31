@@ -2371,6 +2371,32 @@ void ShellCopy::UnlockFrame()
 	FrameLocked = false;
 }
 
+// Without exclusive rename, reserve a new directory with mkdir and let the normal
+// recursive mover populate it. EINVAL can also mean a move into a descendant.
+static bool CanCreateMoveDirectory(int error, const FAR_FIND_DATA_EX &source, const std::string &target)
+{
+	if ((error != EINVAL && error != ENOSYS && error != ENOTSUP) || !S_ISDIR(source.dwUnixMode)
+			|| (source.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
+		return false;
+	const auto slash = target.rfind('/');
+	const auto parent = slash == std::string::npos ? "." : target.substr(0, slash + 1);
+	char absolute[PATH_MAX + 1];
+	if (!sdc_realpath(parent.c_str(), absolute))
+		return false;
+	for (;;) {
+		struct stat dir{};
+		if (sdc_stat(absolute, &dir) != 0 || !S_ISDIR(dir.st_mode)
+				|| (static_cast<uint64_t>(dir.st_dev) == source.UnixDevice
+						&& static_cast<uint64_t>(dir.st_ino) == source.UnixNode))
+			return false;
+		if (!strcmp(absolute, "/")) return true;
+		char *end = strrchr(absolute, '/');
+		if (!end) return false;
+		if (end == absolute) ++end;
+		*end = 0;
+	}
+}
+
 std::optional<COPY_CODES> ShellCopy::TryRenameDirectory(const wchar_t *destination)
 {
 	if (!Flags.MOVE || Flags.LINK || RPT != RP_EXACTCOPY || UseFilter || UpdateDiz
@@ -3315,6 +3341,7 @@ COPY_CODES ShellCopy::ShellCopyOneFileNoRetry(const wchar_t *Src, const FAR_FIND
 
 			strDestPath+= PathPtr;
 
+			DestData.Clear();
 			if (!apiGetFindDataForExactPathName(strDestPath, DestData))
 				DestAttr = INVALID_FILE_ATTRIBUTES;
 			else
@@ -3374,28 +3401,31 @@ COPY_CODES ShellCopy::ShellCopyOneFileNoRetry(const wchar_t *Src, const FAR_FIND
 					RenameTreeName(strSrcFullName, strDestFullName);
 					return (SameName ? COPY_NEXT : COPY_SUCCESS_MOVE);
 				} else {
-					int MsgCode = Message(Flags.ErrorMessageFlags, 3, Msg::Error,
-							Msg::CopyCannotRenameFolder, Src, Msg::CopyRetry, Msg::CopyIgnore,
-							Msg::CopyCancel);
-
-					switch (MsgCode) {
-						case 0:
-							continue;
-						case 1: {
-							if (apiCreateDirectory(strDestPath, nullptr)) {
-								if (PointToName(strDestPath) == strDestPath.CPtr()
-										|| (Background && InSameDirectory(Src, strDestPath)))
-									strRenamedName = PointToName(strDestPath);
-								else
-									strCopiedName = PointToName(strDestPath);
-
-								AddTreeName(strDestPath);
-								return (COPY_SUCCESS);
-							}
+					const int error = WINPORT(GetLastError)();
+					const bool fallback = !SameName && CanCreateMoveDirectory(error, SrcData, strDestPath.GetMB());
+					if (!fallback) {
+						WINPORT(SetLastError)(error);
+						if (error == EINVAL || error == ENOTSUP || error == ENOSYS) {
+							Message(Flags.ErrorMessageFlags, 1, Msg::Error, Msg::CopyCannotRenameFolder, Src, Msg::Ok);
+							return COPY_CANCEL;
 						}
-						default:
-							return (COPY_CANCEL);
-					}	/* switch */
+						const int answer = Message(Flags.ErrorMessageFlags, 3, Msg::Error,
+								Msg::CopyCannotRenameFolder, Src, Msg::CopyRetry, Msg::CopyIgnore, Msg::CopyCancel);
+						if (!answer) continue;
+						if (answer != 1) return COPY_CANCEL;
+					}
+					if (!apiCreateDirectory(strDestPath, nullptr)) {
+						Message(Flags.ErrorMessageFlags, 1, Msg::Error, Msg::CopyCannotCreateFolder,
+								strDestPath, Msg::Ok);
+						return COPY_CANCEL;
+					}
+					if (PointToName(strDestPath) == strDestPath.CPtr()
+							|| (Background && InSameDirectory(Src, strDestPath)))
+						strRenamedName = PointToName(strDestPath);
+					else
+						strCopiedName = PointToName(strDestPath);
+					AddTreeName(strDestPath);
+					return COPY_SUCCESS;
 				}		/* else */
 			}			/* while */
 		}				// if (Rename)
@@ -3426,13 +3456,11 @@ COPY_CODES ShellCopy::ShellCopyOneFileNoRetry(const wchar_t *Src, const FAR_FIND
 
 	std::optional<struct stat> approvedHardLinkTarget;
 	if (DestAttr != INVALID_FILE_ATTRIBUTES && !(DestAttr & FILE_ATTRIBUTE_DIRECTORY)) {
-#if defined(__APPLE__) || defined(__linux__)
 		if (Flags.LINK && RPT == RP_HARDLINK) {
 			struct stat target{};
 			if (sdc_lstat(strDestPath.GetMB().c_str(), &target) == 0)
 				approvedHardLinkTarget = target;
 		}
-#endif
 		if (SrcData.nFileSize == DestData.nFileSize) {
 			bool CmpCode = CmpFullNames(Src, strDestPath);
 
@@ -3888,12 +3916,12 @@ struct stat ShellFileTransfer::VerifyMoveResume(off_t length, const FAR_FIND_DAT
 }
 
 ShellFileTransfer::ShellFileTransfer(const wchar_t *SrcName, const FAR_FIND_DATA_EX &SrcData,
-		const FARString &strDestName, const FARString &writePath, bool createNew,
+		const FARString &strDestName, CopyDestination &output,
 		bool Append, bool Resume, ShellCopyBuffer &CopyBuffer, COPY_FLAGS &Flags,
 		ShellCopyProgressState &ProgressState, const std::function<int()> &TakeSource, const FAR_FIND_DATA_EX *resumeTarget)
 	:
-	_SrcName(SrcName), _strDestName(strDestName), _writePath(writePath), _CopyBuffer(CopyBuffer), _Flags(Flags),
-	_ProgressState(ProgressState), _SrcData(SrcData), _UseCOW(Flags.USECOW), _DiscardOnFailure(createNew)
+	_SrcName(SrcName), _strDestName(strDestName), _CopyBuffer(CopyBuffer), _Flags(Flags),
+	_ProgressState(ProgressState), _SrcData(SrcData), _UseCOW(Flags.USECOW), _DiscardOnFailure(output.create_new && !output.Staged())
 {
 	if (!_CopyBuffer.EnsureAllocated()) throw ErrnoSaver(ENOMEM);
 	const bool verify_move_resume = Resume && Flags.MOVE;
@@ -3939,11 +3967,24 @@ ShellFileTransfer::ShellFileTransfer(const wchar_t *SrcName, const FAR_FIND_DATA
 #endif
 	}
 
-	const DWORD disposition = Append || Resume ? OPEN_EXISTING : createNew ? CREATE_NEW : CREATE_ALWAYS;
+	const DWORD disposition = Append || Resume || output.OverwriteInPlace() ? OPEN_EXISTING
+			: output.create_new ? CREATE_NEW : CREATE_ALWAYS;
 	const auto openDestination = [&](bool localOnly) {
-		if (verify_move_resume)
-			return _DestFile.AdoptLocalDescriptor(OpenExistingFileNonblocking(_writePath, GENERIC_WRITE, _DstFlags, localOnly));
-		return _DestFile.Open(_writePath, GENERIC_WRITE, FILE_SHARE_READ,
+		if (output.Staged()) {
+			int flags = 0;
+#ifdef __linux__
+			if (_DstFlags & FILE_FLAG_WRITE_THROUGH) flags |= O_DSYNC;
+			if (_DstFlags & FILE_FLAG_NO_BUFFERING) flags |= O_DIRECT;
+#endif
+			const int fd = output.OpenStage(_Flags.COPYACCESSMODE ? _ModeToCreateWith & 0777 : 0644, flags);
+#ifdef F_NOCACHE
+			if (fd >= 0 && (_DstFlags & FILE_FLAG_WRITE_THROUGH)) fcntl(fd, F_NOCACHE, 1);
+#endif
+			return _DestFile.AdoptLocalDescriptor(fd);
+		}
+		if (verify_move_resume || output.OverwriteInPlace())
+			return _DestFile.AdoptLocalDescriptor(OpenExistingFileNonblocking(_strDestName, GENERIC_WRITE, _DstFlags, localOnly));
+		return _DestFile.Open(_strDestName, GENERIC_WRITE, FILE_SHARE_READ,
 				_Flags.COPYACCESSMODE ? &_ModeToCreateWith : nullptr, disposition, _DstFlags);
 	};
 	bool DstOpened = openDestination(true);
@@ -3961,6 +4002,8 @@ ShellFileTransfer::ShellFileTransfer(const wchar_t *SrcName, const FAR_FIND_DATA
 			   fprintf(stderr, "COPY: unbuffered OK: 0x%x\n", DstFlags & (FILE_FLAG_WRITE_THROUGH|FILE_FLAG_NO_BUFFERING));*/
 	}
 
+	if (!DstOpened && output.OverwriteInPlace() && (errno == EACCES || errno == EPERM))
+		DstOpened = openDestination(false);
 	if (!DstOpened && verify_move_resume && (errno == EACCES || errno == EPERM)) {
 		if (resumeTarget && !SrcData.nFileSize && !resumeTarget->nFileSize
 				&& (!_XAttrCopyPtr || _XAttrCopyPtr->NoAttributesToCopy())) {
@@ -4001,6 +4044,10 @@ ShellFileTransfer::ShellFileTransfer(const wchar_t *SrcName, const FAR_FIND_DATA
 				ErSr.Get(), ErSr.Get()));
 		throw ErSr;
 	}
+
+	if (output.OverwriteInPlace()
+			&& !output.BeginOverwrite(_SrcFile.Descriptor(), _DestFile.Descriptor(), _strDestName.GetMB()))
+		throw ErrnoSaver();
 
 	if (Append || Resume) {
 		struct stat src{}, dst{};
@@ -4059,8 +4106,8 @@ ShellFileTransfer::~ShellFileTransfer()
 			_DestFile.Close();
 
 			if (_DiscardOnFailure) {
-				TemporaryMakeWritable tmw(_writePath);
-				apiDeleteFile(_writePath);
+				TemporaryMakeWritable tmw(_strDestName);
+				apiDeleteFile(_strDestName);
 			}
 
 			ProgressUpdate(_ProgressState, true, _SrcData, _strDestName);
@@ -4409,13 +4456,10 @@ int ShellCopy::ShellCopyFile(const wchar_t *SrcName, const FAR_FIND_DATA_EX &Src
 					: MkHardLink(SrcName, strDestName);
 			return linked ? COPY_SUCCESS : COPY_FAILURE;
 #else
-			(void)hardLinkTarget;
+			if (!hardLinkTarget)
+				return MkHardLink(SrcName, strDestName) ? COPY_SUCCESS : COPY_FAILURE;
 			CopyDestination destination;
-			if (!destination.Prepare(Wide2MB(SrcName), strDestName.GetMB(), false))
-				return COPY_FAILURE;
-			const FARString path = destination.StagingPath().empty()
-				? strDestName : FARString(StrMB2Wide(destination.StagingPath()).c_str());
-			return MkHardLink(SrcName, path) && destination.Publish(strDestName.GetMB())
+			return destination.ReplaceLink(Wide2MB(SrcName), strDestName.GetMB(), *hardLinkTarget)
 				? COPY_SUCCESS : COPY_FAILURE;
 #endif
 		} else {
@@ -4434,16 +4478,16 @@ int ShellCopy::ShellCopyFile(const wchar_t *SrcName, const FAR_FIND_DATA_EX &Src
 
 	try {
 		CopyDestination destination;
-		if (!apiIsDevNull(strDestName) && !destination.Prepare(Wide2MB(SrcName), strDestName.GetMB(), Append || Resume))
+		if (!apiIsDevNull(strDestName) && !destination.Prepare(Wide2MB(SrcName), strDestName.GetMB(),
+				Append || Resume, resumeTarget ? resumeTarget->UnixDevice : 0,
+				resumeTarget ? resumeTarget->UnixNode : 0, resumeTarget != nullptr))
 			return COPY_FAILURE;
-		const FARString writePath = destination.StagingPath().empty()
-			? strDestName : FARString(StrMB2Wide(destination.StagingPath()).c_str());
 #if defined(COW_SUPPORTED) && defined(__APPLE__)
 		// Copy-and-delete moves need the opened source and destination descriptors
 		// for identity checks. Same-volume renames still take the fast path.
-		if (Flags.USECOW && !Flags.MOVE && !Append && !Resume) {
+		if (Flags.USECOW && !Flags.MOVE && !Append && !Resume && destination.create_new && !destination.Staged()) {
 			const std::string mbSrc = Wide2MB(SrcName);
-			const std::string &mbDest = writePath.GetMB();
+			const std::string &mbDest = strDestName.GetMB();
 			int r = clonefile(mbSrc.c_str(), mbDest.c_str(), 0);
 			if (r == 0) {
 				// fprintf(stderr, "CoW succeeded for '%s' -> '%s'\n", mbSrc.c_str(), mbDest.c_str());
@@ -4465,13 +4509,13 @@ int ShellCopy::ShellCopyFile(const wchar_t *SrcName, const FAR_FIND_DATA_EX &Src
 		}
 #endif
 
-		MoveBeforeDelete = ShellFileTransfer(SrcName, SrcData, strDestName, writePath, destination.create_new,
+		MoveBeforeDelete = ShellFileTransfer(SrcName, SrcData, strDestName, destination,
 				Append != 0, Resume != 0, CopyBuffer, Flags, ProgressState, TakeSource, resumeTarget).Do(copyResumeAccessMode);
 		if (ProgressState.Progress->Cancelled()) return COPY_CANCEL;
 		if (Flags.MOVE && !MoveBeforeDelete) return COPY_CANCEL;
 		if (!destination.PublishFile(strDestName.GetMB(), Flags.COPYACCESSMODE, Flags.COPYXATTR))
 			return COPY_FAILURE;
-		if (MoveBeforeDelete && !destination.StagingPath().empty() && !MoveBeforeDelete->RefreshPublishedTarget())
+		if (MoveBeforeDelete && destination.Staged() && !MoveBeforeDelete->RefreshPublishedTarget())
 			return COPY_CANCEL;
 		return COPY_SUCCESS;
 	} catch (ErrnoSaver &) {

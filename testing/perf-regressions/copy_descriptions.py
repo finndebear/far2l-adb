@@ -1,39 +1,120 @@
+"""Run production index and merge logic against an in-memory description file."""
 from common import check, section
 
-flush = section('far2l/src/dizlist.cpp', 'bool DizList::Flush(', 'bool DizList::Write(')
-check('Concurrent description commits merge additions, removals and retries', r'''
+f = 'far2l/src/dizlist.cpp'
+check('Concurrent description commits, duplicate deletions and failed reloads', r'''
+#include <algorithm>
 #include <cassert>
+#include <cstring>
+#include <cwchar>
 #include <map>
-#include <mutex>
 #include <set>
+#include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
+using FARString=std::wstring;
+using UINT=unsigned;
+#define CP_AUTODETECT 0
+#define private public
+#include "far2l/src/dizlist.hpp"
+#undef private
+int StrCmpNI(const wchar_t *a,const wchar_t *b,size_t n){return wcsncasecmp(a,b,n);}
+int StrLength(const wchar_t *s){return wcslen(s);}
+bool IsSpace(wchar_t c){return c==L' ' || c==L'\t';}
+bool IsSpaceOrEos(wchar_t c){return !c || IsSpace(c);}
+int DizList::GetDizPosEx(const wchar_t *s,int *p){return GetDizPos(s,p);}
 std::mutex dispatch;
 template<class T,class F> T InterThreadCall(F action){std::lock_guard<std::mutex> lock(dispatch);return action();}
-using Entries=std::map<std::wstring,std::wstring>;
-Entries disk{{L"moved",L"old"},{L"kept",L"unchanged"}};
-bool fail=false;
-struct DizList {
- Entries entries;bool Modified=true;std::wstring strDizFileName;
- std::vector<std::wstring> ChangedNames;
- bool Read(const wchar_t*,const wchar_t*,bool){entries=disk;return true;}
- bool Write(const wchar_t*,const wchar_t*){if(fail)return false;disk=entries;return true;}
- void GetDizName(std::wstring& name){name=L"descript.ion";}
- int GetDizPosEx(const wchar_t* n,void*){return entries.count(n)?0:-1;}
- bool CopyDiz(const wchar_t* n,const wchar_t* to,DizList* dst){dst->entries[to]=entries.at(n);return true;}
- void DeleteDiz(const wchar_t* n){entries.erase(n);}
- bool Flush(const wchar_t*,const wchar_t* =nullptr);
+using Entries=std::vector<std::wstring>;
+Entries disk{L"moved old",L"kept unchanged"};
+bool failWrite=false,failRead=false,failSync=false;
+int warnings=0;
+bool DizWriteError(const wchar_t*){++warnings;return false;}
+bool DizList::Read(const wchar_t*,const wchar_t*,bool){
+    Reset();
+    for(const auto &s:disk){
+        if(!AddRecord(s.c_str()) || failRead)return false;
+    }
+    Modified=false;
+    return true;
+}
+bool DizList::Write(const wchar_t*,const wchar_t*){
+    if(failWrite)return false;
+    disk.clear();
+    for(int i=0;i<DizCount;i++)if(!DizData[i].Deleted)disk.emplace_back(DizData[i].DizText);
+    return !failSync;
+}
+void DizList::GetDizName(FARString& name){name=L"descript.ion";}
+void QuoteSpaceOnly(FARString&){}
+struct {struct{int StartPos=0;} Diz;} Opt;
+namespace fmt {struct LeftAlign{};struct Expand{explicit Expand(int){}};}
+struct FormatString:std::wstring{
+    FormatString &operator<<(fmt::LeftAlign){return *this;}
+    FormatString &operator<<(fmt::Expand){return *this;}
+    FormatString &operator<<(const std::wstring &s){*this+=s;return *this;}
+    operator const wchar_t*() const{return c_str();}
 };
-''' + flush + r'''
+''' + section(f,'bool DizList::NameLess::operator()', 'void DizList::PR_ReadingMsg') +
+section(f,'bool DizList::AddRecord(', 'const wchar_t *DizList::GetDizTextAddr') +
+section(f,'int DizList::GetDizPos(', 'static bool DizWriteError(') +
+section(f,'bool DizList::Flush(', 'bool DizList::Write(') +
+section(f,'bool DizList::AddDizText(', 'bool DizList::CopyDiz(') + r'''
 int main(){
- DizList a,b;a.entries=b.entries=disk;
- a.entries[L"a"]=L"first";a.ChangedNames={L"a"};
- b.entries[L"b"]=L"second";b.entries.erase(L"moved");b.ChangedNames={L"b",L"moved"};
- std::thread t([&]{assert(a.Flush(L"/same"));});assert(b.Flush(L"/same"));t.join();
- assert(disk.size()==3 && disk.at(L"a")==L"first" && disk.at(L"b")==L"second" && disk.count(L"kept"));
- a.entries[L"retry"]=L"pending";a.ChangedNames={L"retry"};a.Modified=true;fail=true;
- assert(!a.Flush(L"/same") && a.Modified && !disk.count(L"retry"));
- fail=false;assert(a.Flush(L"/same") && disk.at(L"retry")==L"pending");
+    DizList a,b;
+    assert(a.Read(L"/same") && b.Read(L"/same"));
+    assert(a.AddDizText(L"a",L"first") && b.AddDizText(L"b",L"second") && b.DeleteDiz(L"moved"));
+    std::thread t([&]{assert(a.Flush(L"/same"));});assert(b.Flush(L"/same"));t.join();
+    std::sort(disk.begin(),disk.end());
+    assert((disk==Entries{L"a first",L"b second",L"kept unchanged"}));
+    disk={L"dup old",L" old continuation",L"DUP next",L" next continuation"};
+    assert(a.Read(L"/same") && a.DeleteDiz(L"dup"));
+    const auto original=disk;
+    failRead=true;assert(!a.Flush(L"/same") && warnings==1 && a.Modified && disk==original);
+    failRead=false;failWrite=true;assert(!a.Flush(L"/same") && a.Modified && disk==original);
+    failWrite=false;assert(a.Flush(L"/same"));
+    assert((disk==Entries{L"DUP next",L" next continuation"}));
+    disk=original;
+    assert(a.Read(L"/same") && a.DeleteDiz(L"dup"));
+    failSync=true;
+    assert(!a.Flush(L"/same") && a.Modified);
+    assert((disk==Entries{L"DUP next",L" next continuation"}));
+    failSync=false;
+    disk.push_back(L"unrelated edit");
+    assert(a.AddDizText(L"other",L"added") && a.Flush(L"/same"));
+    assert((disk==Entries{L"DUP next",L" next continuation",L"unrelated edit",L"other added"}));
+    disk=original;
+    assert(a.Read(L"/same") && a.AddDizText(L"dup",L"replacement") && a.AddRecord(L" tail"));
+    assert(a.Flush(L"/same"));
+    assert((disk==Entries{L"DUP next",L" next continuation",L"dup replacement",L" tail"}));
+}
+''')
+
+check('Description reader distinguishes EIO after a partial line from EOF', r'''
+#include <cassert>
+#include <cstring>
+#include <cstdint>
+#include <cerrno>
+#include <vector>
+using DWORD=unsigned;
+struct File{
+    bool fail; int calls=0;
+    bool Read(char *out,size_t,DWORD *n){
+        if(!calls++){memcpy(out,"one\ntwo",7); *n=7;return true;}
+        if(fail){errno=EIO;return false;}
+        *n=0;return true;
+    }
+};
+''' + section('far2l/src/filestr.hpp','struct GetFileStringContext','template <class CHAR_T>') +
+section('far2l/src/filestr.cpp','#define DELTA','OldGetFileString::OldGetFileString') +
+section('far2l/src/filestr.cpp','template <class CHAR_T>\nclass TypedStringReader','GetFileString::GetFileString') + r'''
+int main(){
+    for(bool fail:{false,true}){
+        File file{fail};GetFileStringContext context(file);
+        TypedStringReader<char> reader(context);char *s=nullptr;int length=0;
+        assert(reader.GetString(&s,length)==1 && !context.ReadFailed);
+        assert(reader.GetString(&s,length)==(fail?-1:1) && context.ReadFailed==fail);
+    }
 }
 ''')

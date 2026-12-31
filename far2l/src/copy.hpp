@@ -150,11 +150,12 @@ struct VerifiedMove
 	bool RefreshPublishedTarget();
 };
 
+class CopyDestination;
+
 class ShellFileTransfer
 {
 	const wchar_t *_SrcName;
 	const FARString &_strDestName;
-	const FARString &_writePath;
 	ShellCopyBuffer &_CopyBuffer;
 	COPY_FLAGS &_Flags;
 	ShellCopyProgressState &_ProgressState;
@@ -195,7 +196,7 @@ class ShellFileTransfer
 
 public:
 	ShellFileTransfer(const wchar_t *SrcName, const FAR_FIND_DATA_EX &SrcData, const FARString &strDestName,
-			const FARString &writePath, bool createNew, bool Append, bool Resume,
+			CopyDestination &output, bool Append, bool Resume,
 			ShellCopyBuffer &CopyBuffer, COPY_FLAGS &Flags, ShellCopyProgressState &ProgressState,
 			const std::function<int()> &TakeSource, const FAR_FIND_DATA_EX *resumeTarget);
 	~ShellFileTransfer();

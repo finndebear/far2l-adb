@@ -896,11 +896,16 @@ void FileList::ReadDiz(PluginPanelItem *ItemList, int ItemLength, DWORD dwFlags)
 		return;
 
 	DizRead = TRUE;
-	Diz.Reset();
 
 	if (PanelMode == NORMAL_PANEL) {
-		Diz.Read(strCurDir);
+		// A panel refresh must keep edits that the last flush could not save.
+		if (PendingDizPath.IsEmpty() || PendingDizPath != strCurDir) {
+			PendingDizPath.Clear();
+			Diz.Read(strCurDir);
+		}
 	} else {
+		PendingDizPath.Clear();
+		Diz.Reset();
 		PluginPanelItem *PanelData = nullptr;
 		int PluginFileCount = 0;
 		OpenPluginInfo Info;

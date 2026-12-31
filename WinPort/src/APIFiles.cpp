@@ -258,11 +258,18 @@ extern "C"
 
 	BOOL WINPORT(MoveFile)(LPCWSTR ExistingFileName, LPCWSTR NewFileName )
 	{
-		if (os_call_int(RenameNoReplace, ConsumeWinPath(ExistingFileName).c_str(),
-				ConsumeWinPath(NewFileName).c_str()) == 0)
+		const auto source = ConsumeWinPath(ExistingFileName);
+		const auto destination = ConsumeWinPath(NewFileName);
+		if (os_call_int(sdc_rename_noreplace, source.c_str(), destination.c_str()) == 0)
 			return TRUE;
-		if (errno == EEXIST || errno == ENOTEMPTY)
-			WINPORT(SetLastError)(ERROR_ALREADY_EXISTS);
+		int error = errno;
+		if (error == ENOSYS || error == ENOTSUP || error == EINVAL) {
+			// A filesystem can reject the flag before checking for an existing entry.
+			struct stat st{};
+			if (sdc_lstat(destination.c_str(), &st) == 0)
+				error = EEXIST;
+		}
+		WINPORT(SetLastError)(error == EEXIST || error == ENOTEMPTY ? ERROR_ALREADY_EXISTS : error);
 		return FALSE;
 	}
 

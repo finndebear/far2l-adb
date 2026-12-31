@@ -617,17 +617,21 @@ BOOL apiGetFindDataEx(const wchar_t *lpwszFileName, FAR_FIND_DATA_EX &FindData, 
 		return TRUE;
 	}
 
+	const int lookup_error = errno;
 	if (!FindAnyOfChars(lpwszFileName, "*?")) {
 		if (apiGetFindDataForExactPathName(lpwszFileName, FindData)) {
 			return TRUE;
 		}
 	}
 
+	const int error = lookup_error && lookup_error != ENOENT && lookup_error != ERROR_NO_MORE_FILES
+			? lookup_error : errno;
 	fprintf(stderr, "apiGetFindDataEx: FAILED - %ls\n", lpwszFileName);
 
 	FindData.Clear();
 	FindData.dwFileAttributes = INVALID_FILE_ATTRIBUTES;	// BUGBUG
 
+	errno = error;
 	return FALSE;
 }
 

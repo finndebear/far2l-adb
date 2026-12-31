@@ -4019,8 +4019,12 @@ void FileList::DeleteDiz(const wchar_t *Name)
 
 void FileList::FlushDiz()
 {
-	if (PanelMode == NORMAL_PANEL)
-		Diz.Flush(strCurDir);
+	if (PanelMode == NORMAL_PANEL) {
+		if (Diz.Flush(strCurDir))
+			PendingDizPath.Clear();
+		else
+			PendingDizPath = strCurDir;
+	}
 }
 
 void FileList::GetDizName(FARString &strDizName)
@@ -4069,9 +4073,10 @@ void FileList::DescribeFiles()
 			Diz.AddDizText(strSelName, strDizText);
 		}
 
-		ClearLastGetSelection();
 		// BugZ#442 - Deselection is late when making file descriptions
 		FlushDiz();
+		if (!PendingDizPath.IsEmpty()) break;
+		ClearLastGetSelection();
 
 		// BugZ#863 - При редактировании группы дескрипшенов они не обновляются на ходу
 		// if (AnotherType==QVIEW_PANEL) continue; //TODO ???

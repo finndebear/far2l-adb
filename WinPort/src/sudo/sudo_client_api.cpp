@@ -665,6 +665,13 @@ extern "C" __attribute__ ((visibility("default"))) int sdc_rename(const char *pa
 	return common_two_paths(SUDO_CMD_RENAME, &rename, path1, path2, true);
 }
 
+extern "C" int sdc_rename_noreplace(const char *source, const char *destination)
+{
+	ClientReconstructCurDir from(source);
+	ClientReconstructCurDir to(destination);
+	return common_two_paths(SUDO_CMD_RENAME_NOREPLACE, &RenameNoReplace, source, destination, true);
+}
+
 extern "C" __attribute__ ((visibility("default"))) int sdc_symlink(const char *path1, const char *path2)
 {
 	ClientReconstructCurDir crcd(path2);

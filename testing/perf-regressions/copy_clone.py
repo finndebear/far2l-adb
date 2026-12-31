@@ -34,8 +34,7 @@ void ProgressUpdate(CopyState&,bool,const Data&,const Name&){}
 int copy(const char *SrcName,const Name &strDestName,bool Append,bool Resume,bool move=false){
 struct {bool USECOW=true, COPYACCESSMODE=false, COPYXATTR=false, MOVE=false;} Flags;Data SrcData;
 Flags.MOVE=move;
-const Name &writePath = strDestName;
-struct {bool PublishFile(const std::string&, bool, bool){return true;}} destination;
+struct {bool create_new=true; bool Staged(){return false;} bool PublishFile(const std::string&, bool, bool){return true;}} destination;
 CopyState ProgressState;
 try {
 '''+block+r'''

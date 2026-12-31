@@ -61,7 +61,13 @@ private:
 	bool Modified;
 	UINT OrigCodePage;
 	char *AnsiBuf;
-	std::vector<std::wstring> ChangedNames;
+	struct Change {
+		std::wstring name;
+		int record; // -1 for deletion, otherwise the newly appended record
+	};
+	std::vector<Change> Changes;
+	std::vector<std::wstring> FailedWrite;
+	size_t FailedChanges = 0;
 
 private:
 	int GetDizPos(const wchar_t *Name, int *TextPos);

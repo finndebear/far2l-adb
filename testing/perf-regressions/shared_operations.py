@@ -113,7 +113,7 @@ bool IsSpaceOrEos(wchar_t c){return !c||IsSpace(c);}
 int DizList::GetDizPosEx(const wchar_t *s,int *p){return GetDizPos(s,p);}
 ''' + section(f,'bool DizList::NameLess::operator()', 'void DizList::PR_ReadingMsg') +
 section(f,'bool DizList::AddRecord(', 'const wchar_t *DizList::GetDizTextAddr') +
-section(f,'int DizList::GetDizPos(', 'bool DizList::Flush(') + r'''
+section(f,'int DizList::GetDizPos(', 'static bool DizWriteError(') + r'''
 int main(){
     DizList d;
     for(int i=0;i<10000;i++){

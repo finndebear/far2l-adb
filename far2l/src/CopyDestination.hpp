@@ -1,6 +1,6 @@
 #pragma once
 
-#include <atomic>
+#include <cstdint>
 #include <cerrno>
 #include <fcntl.h>
 #include <limits.h>
@@ -8,144 +8,364 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "RandomString.h"
 #include "sudo.h"
 #include "ScopeHelpers.h"
 #include "CopyMetadata.hpp"
 #include "NativeFileOperations.hpp"
 
-// Keep an existing file in place until a complete replacement is available.
+// Prefer staged replacement. A shared inode or a file we may write but cannot
+// replace needs an identity-checked update through the existing descriptor.
 class CopyDestination
 {
 	std::string _directory;
-	std::string _write_path;
+	std::string _name;
+	FDScope _parent, _stage, _writer;
+	bool _keep = false;
+	bool _created = false;
+	std::string _resolved;
 	struct stat _original{};
+	bool _overwrite_in_place = false;
+
+	bool Matches(const struct stat &st) const
+	{
+		return st.st_dev == _original.st_dev && st.st_ino == _original.st_ino;
+	}
+
+	bool StillNamed(const std::string &destination) const
+	{
+		struct stat named{};
+		if (sdc_stat(destination.c_str(), &named)) return false;
+		if (Matches(named)) return true;
+		errno = EEXIST;
+		return false;
+	}
+
+	bool SameStage() const
+	{
+		struct stat held{}, named{};
+		return _stage.Valid() && !fstat(_stage, &held)
+			&& !fstatat(_parent, _directory.c_str(), &named, AT_SYMLINK_NOFOLLOW)
+			&& held.st_dev == named.st_dev && held.st_ino == named.st_ino;
+	}
+
+	bool CloseWriter()
+	{
+		return !_writer.Valid() || close(_writer.Detach()) == 0;
+	}
+
+	bool ReadyToPublish()
+	{
+		if (!SameStage()) {
+			errno = ESTALE;
+			return false;
+		}
+		if (_writer.Valid()) {
+			struct stat named{}, held{};
+			if (fstat(_writer, &held) || fstatat(_stage, "item", &named, AT_SYMLINK_NOFOLLOW)) return false;
+			if (held.st_dev != named.st_dev || held.st_ino != named.st_ino || held.st_nlink != 1) {
+				errno = ESTALE;
+				return false;
+			}
+		}
+		return CloseWriter();
+	}
 
 public:
 	bool create_new = false;
+
 	~CopyDestination()
 	{
-		if (!_directory.empty()) {
-			const int error = errno;
-			sdc_unlink(_write_path.c_str());
-			sdc_rmdir(_directory.c_str());
-			errno = error;
+		const int error = errno;
+		CloseWriter();
+		if (!_keep && _stage.Valid()) {
+			if (_created) unlinkat(_stage, "item", 0);
+			if (SameStage()) unlinkat(_parent, _directory.c_str(), AT_REMOVEDIR);
 		}
+		errno = error;
 	}
 
-	bool Prepare(const std::string &source, const std::string &destination, bool in_place)
+	bool Prepare(const std::string &source, const std::string &destination, bool in_place,
+			uint64_t device = 0, uint64_t inode = 0, bool check_approval = false)
 	{
 		struct stat dst{};
 		if (sdc_lstat(destination.c_str(), &dst) != 0) {
-			if (errno != ENOENT || in_place) return false;
+			if (errno != ENOENT || in_place || (check_approval && inode)) return false;
 			create_new = true;
 			return true;
 		}
 
-		struct stat src{}, followed = dst;
+		struct stat src{};
 		if (sdc_stat(source.c_str(), &src) != 0) return false;
-		if ((!S_ISLNK(dst.st_mode) || sdc_stat(destination.c_str(), &followed) == 0)
-				&& src.st_dev == followed.st_dev && src.st_ino == followed.st_ino) {
+		if (S_ISLNK(dst.st_mode)) {
+			char path[PATH_MAX + 1];
+			if (!sdc_realpath(destination.c_str(), path) || sdc_lstat(path, &dst) || S_ISLNK(dst.st_mode))
+				return false;
+			_resolved = path;
+		}
+		if (src.st_dev == dst.st_dev && src.st_ino == dst.st_ino) {
 			errno = EINVAL;
 			return false;
 		}
-		if (in_place || (!S_ISREG(dst.st_mode) && !S_ISLNK(dst.st_mode))) return true;
+		if (check_approval && (device != uint64_t(dst.st_dev) || inode != uint64_t(dst.st_ino))) {
+			errno = EEXIST;
+			return false;
+		}
+		if (in_place || !S_ISREG(dst.st_mode)) return true;
 
-		return Stage(destination, dst);
+		_original = dst;
+		const auto &path = _resolved.empty() ? destination : _resolved;
+		const auto slash = path.rfind('/');
+		const auto parent = slash == std::string::npos ? "." : path.substr(0, slash + 1);
+		// If staging needs extra privileges, the normal WinPort open can ask
+		// for elevation. BeginOverwrite validates the returned fd before truncate.
+		_overwrite_in_place = dst.st_nlink > 1 || (geteuid() != 0 && dst.st_uid != geteuid())
+				|| access(path.c_str(), R_OK) != 0 || access(parent.c_str(), W_OK | X_OK) != 0;
+		if (_overwrite_in_place || Stage(path, dst)) return true;
+		_overwrite_in_place = errno == EACCES || errno == EPERM;
+		return _overwrite_in_place;
+	}
+
+	bool OverwriteInPlace() const { return _overwrite_in_place; }
+
+	bool BeginOverwrite(int source, int output, const std::string &destination) const
+	{
+		struct stat src{}, dst{};
+		if (fstat(source, &src) || fstat(output, &dst)) return false;
+		if (!_overwrite_in_place || !S_ISREG(dst.st_mode) || !Matches(dst) || Matches(src)) {
+			errno = EEXIST;
+			return false;
+		}
+		return StillNamed(destination) && ftruncate(output, 0) == 0;
 	}
 
 	bool Stage(const std::string &destination, const struct stat &dst)
 	{
 		_original = dst;
-		const auto slash = destination.find_last_of('/');
-		const auto parent = slash == std::string::npos ? "" : destination.substr(0, slash + 1);
-		static std::atomic<unsigned> sequence{0};
+		const auto slash = destination.rfind('/');
+		const auto parent = slash == std::string::npos ? "." : destination.substr(0, slash + 1);
+		_name = destination.substr(slash + 1);
+#if defined(O_PATH)
+		constexpr int access_mode = O_PATH;
+#elif defined(O_SEARCH)
+		constexpr int access_mode = O_SEARCH;
+#else
+		constexpr int access_mode = O_RDONLY;
+#endif
+		_parent = open(parent.c_str(), access_mode | O_DIRECTORY | O_CLOEXEC);
+		if (!_parent.Valid()) return false;
 		for (unsigned attempt = 0; attempt < 32; ++attempt) {
-			auto directory = parent + ".far2l-copy-" + std::to_string(getpid()) + "-" + std::to_string(++sequence);
-			auto path = directory + "/item";
-			if (sdc_mkdir(directory.c_str(), 0700) == 0) {
-				_directory.swap(directory);
-				_write_path.swap(path);
-				create_new = true;
-				return true;
+			_directory = ".far2l-copy-";
+			RandomStringAppend(_directory, 16, 16, RNDF_ALNUM);
+			if (mkdirat(_parent, _directory.c_str(), 0700) != 0) {
+				if (errno == EEXIST) continue;
+				return false;
 			}
-			if (errno != EEXIST) return false;
+			_stage = openat(_parent, _directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+			struct stat dir{};
+			if (!_stage.Valid() || fstat(_stage, &dir) || dir.st_uid != geteuid()
+					|| (dir.st_mode & 0077) || !SameStage()) {
+				_stage.CheckedClose();
+				errno = ESTALE;
+				return false;
+			}
+			create_new = true;
+			return true;
 		}
 		return false;
 	}
 
-	const std::string &StagingPath() const { return _write_path; }
-	bool Publish(const std::string &destination) const
+	bool Staged() const { return _stage.Valid(); }
+
+	// The transfer and the metadata update share one open file. Check both
+	// closes before installing it and never reopen the workspace by pathname.
+	int OpenStage(mode_t mode, int flags = 0)
 	{
-		if (_directory.empty()) return true;
-		struct stat current{};
-		if (sdc_lstat(destination.c_str(), &current) != 0) return false;
-		if (current.st_dev != _original.st_dev || current.st_ino != _original.st_ino) {
-			errno = EEXIST;
-			return false;
+		if (!SameStage()) {
+			errno = ESTALE;
+			return -1;
 		}
-		return sdc_rename(_write_path.c_str(), destination.c_str()) == 0;
+		if (!_writer.Valid()) {
+			_writer = openat(_stage, "item", O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW | flags, mode);
+			if (!_writer.Valid()) return -1;
+			_created = true;
+		}
+		return fcntl(_writer, F_DUPFD_CLOEXEC, 0);
 	}
 
-	bool PublishFile(const std::string &destination, bool copy_mode, bool copy_xattrs) const
+	bool Publish(const std::string &destination)
 	{
-		if (_directory.empty() || !S_ISREG(_original.st_mode)) return Publish(destination);
-		FDScope original(sdc_open(destination.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK));
-		struct stat current{}, staged{};
-		if (!original.Valid() || fstat(original, &current) != 0) return false;
-		if (current.st_dev != _original.st_dev || current.st_ino != _original.st_ino) {
+		if (!Staged()) return !_overwrite_in_place || StillNamed(destination);
+		if (!ReadyToPublish()) return false;
+		if (!_resolved.empty() && !StillNamed(destination)) return false;
+		struct stat current{};
+		if (fstatat(_parent, _name.c_str(), &current, AT_SYMLINK_NOFOLLOW)) return false;
+		if (!Matches(current) || current.st_nlink != _original.st_nlink) {
 			errno = EEXIST;
 			return false;
 		}
-		if (sdc_lstat(_write_path.c_str(), &staged) != 0) return false;
-		// A cloned file or a completed transfer may already have its final read-only mode.
-		bool read_only = !(staged.st_mode & S_IWUSR);
-		if (read_only && sdc_chmod(_write_path.c_str(), (staged.st_mode & 0777) | S_IWUSR) != 0)
+		return renameat(_stage, "item", _parent, _name.c_str()) == 0;
+	}
+
+	// Only the unsupported-operation cases may use an exclusive copy.
+	// Keep the verified input open if a filesystem cannot rename or link it.
+	bool PublishNew(FDScope &input, bool &can_copy)
+	{
+		can_copy = false;
+		if (!ReadyToPublish()) return false;
+		if (RenameNoReplaceAt(_stage, "item", _parent, _name.c_str()) == 0) return true;
+		if (errno != ENOSYS && errno != ENOTSUP && errno != EINVAL) return false;
+		if (linkat(_stage, "item", _parent, _name.c_str(), 0) == 0) return true;
+		if (errno != ENOSYS && errno != ENOTSUP && errno != EPERM && errno != EINVAL) return false;
+		input = openat(_stage, "item", O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+		can_copy = input.Valid();
+		return false;
+	}
+
+	int CreateExclusive() const
+	{
+		return openat(_parent, _name.c_str(), O_WRONLY | O_CLOEXEC | O_NOFOLLOW | O_CREAT | O_EXCL, 0644);
+	}
+
+	bool PublishFile(const std::string &destination, bool copy_mode, bool copy_xattrs)
+	{
+		if (!Staged()) return Publish(destination);
+		if (!_writer.Valid() || !SameStage()) {
+			errno = ESTALE;
 			return false;
-		FDScope file(sdc_open(_write_path.c_str(), O_WRONLY | O_NOFOLLOW));
-		if (!file.Valid()) return false;
-		if ((current.st_uid != staged.st_uid || current.st_gid != staged.st_gid)
-				&& sdc_chown(_write_path.c_str(), current.st_uid, current.st_gid) != 0) return false;
-		if ((!copy_mode || read_only) && sdc_fchmod(file, (copy_mode ? staged : current).st_mode & 0777) != 0)
+		}
+		FDScope original(openat(_parent, _name.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
+		struct stat current{}, staged{};
+		if (!original.Valid() || fstat(original, &current) || fstat(_writer, &staged)) return false;
+		if (!Matches(current)) {
+			errno = EEXIST;
 			return false;
-		if (!PreserveCopyAttributes(original, file, !copy_mode, !copy_xattrs)) return false;
+		}
+		const bool change_owner = current.st_uid != staged.st_uid || current.st_gid != staged.st_gid;
+		if (change_owner && fchown(_writer, current.st_uid, current.st_gid)) return false;
+		const auto mode = copy_mode ? staged.st_mode : current.st_mode;
+		const mode_t mask = copy_mode && !change_owner ? 07777 : 0777;
+		if (sdc_fchmod(_writer, mode & mask) || !PreserveCopyAttributes(original, _writer, !copy_mode, !copy_xattrs))
+			return false;
 		return Publish(destination);
+	}
+
+	// Replacing a directory entry with a hard link must not edit a shared inode.
+	bool ReplaceLink(const std::string &source, const std::string &destination, const struct stat &approved)
+	{
+		if (!Stage(destination, approved)) return false;
+		if (linkat(AT_FDCWD, source.c_str(), _stage, "item", 0)) return false;
+		_created = true;
+		return Publish(destination);
+	}
+
+	std::string KeepForRecovery(const std::string &parent)
+	{
+		_keep = true;
+		return parent + "/" + _directory + "/item";
 	}
 };
 
-// Save As and description files must keep the original until the new data
-// has been flushed and closed. Only the private staging path is disposable.
+// Serialize a complete description file before opening a restricted destination.
+// If an in-place commit fails, keep the full replacement for manual recovery.
 class SaveDestination
 {
 	CopyDestination _stage;
-	std::string _path;
+	std::string _path, _temporary, _recovery;
+	struct stat _original{};
 	bool _new = false;
 
+	static bool CopyContents(int input, int output)
+	{
+		off_t size = 0;
+		char block[16384];
+		for (;;) {
+			ssize_t n = read(input, block, sizeof(block));
+			if (n < 0 && errno == EINTR) continue;
+			if (n < 0) return false;
+			if (!n) break;
+			for (ssize_t pos = 0; pos < n;) {
+				const ssize_t written = write(output, block + pos, n - pos);
+				if (written < 0 && errno == EINTR) continue;
+				if (written <= 0) {
+					if (!written) errno = EIO;
+					return false;
+				}
+				pos+= written;
+			}
+			size+= n;
+		}
+		return !ftruncate(output, size) && !fsync(output);
+	}
+
+	bool CommitCopy(int input)
+	{
+		if ((!_temporary.empty() && fsync(input)) || lseek(input, 0, SEEK_SET) < 0) return false;
+		const int flags = O_WRONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW;
+		FDScope output(_new
+				? (_temporary.empty() ? _stage.CreateExclusive()
+					: sdc_open(_path.c_str(), flags | O_CREAT | O_EXCL, 0644u))
+				: sdc_open(_path.c_str(), flags));
+		struct stat current{};
+		if (!output.Valid() || fstat(output, &current)) return false;
+		if (!_new && (current.st_dev != _original.st_dev || current.st_ino != _original.st_ino)) {
+			errno = ESTALE;
+			return false;
+		}
+		const bool written = CopyContents(input, output);
+		int error = written ? 0 : errno;
+		if (close(output.Detach()) && !error) error = errno;
+		struct stat named{};
+		const bool ours = !sdc_lstat(_path.c_str(), &named)
+				&& named.st_dev == current.st_dev && named.st_ino == current.st_ino;
+		if (!error && ours) return true;
+		if (_new && ours) sdc_unlink(_path.c_str());
+		errno = error ? error : ESTALE;
+		return false;
+	}
+
 public:
-	bool Prepare(const std::string &path, bool isNew)
+	int Open(const std::string &path, bool isNew, bool allowInPlace = true)
 	{
 		_new = isNew;
 		_path = path;
-		struct stat original{};
-		if (!isNew) {
+		if (!_new) {
 			char resolved[PATH_MAX + 1];
-			if (!sdc_realpath(path.c_str(), resolved)) return false;
+			if (!sdc_realpath(path.c_str(), resolved)) return -1;
 			_path = resolved;
-			if (sdc_lstat(_path.c_str(), &original) != 0) return false;
-			if (!S_ISREG(original.st_mode)) {
-				errno = EINVAL;
-				return false;
-			}
+			if (sdc_lstat(_path.c_str(), &_original) || !S_ISREG(_original.st_mode)) return -1;
 		}
-		return _stage.Stage(_path, original);
+		if (!allowInPlace || _new || (_original.st_nlink == 1 && _original.st_uid == geteuid())) {
+			if (_stage.Stage(_path, _original)) return _stage.OpenStage(_new ? 0644 : 0600);
+			if (!allowInPlace || (errno != EACCES && errno != EPERM && errno != EROFS)) return -1;
+		}
+		_temporary = InMyTemp();
+		if (_temporary.empty() || !_stage.Stage(_temporary + "/description", _original)) return -1;
+		return _stage.OpenStage(0600);
 	}
 
-	const std::string &WritePath() const { return _stage.StagingPath(); }
-	bool Publish() const
+	bool Publish()
 	{
-		if (!_new) return _stage.PublishFile(_path, false, false);
-		if (RenameNoReplace(WritePath().c_str(), _path.c_str()) == 0) return true;
-		if (errno != ENOSYS && errno != ENOTSUP && errno != EINVAL && errno != EACCES && errno != EPERM)
-			return false;
-		return sdc_link(WritePath().c_str(), _path.c_str()) == 0;
+		FDScope input;
+		if (_temporary.empty()) {
+			if (!_new) return _stage.PublishFile(_path, false, false);
+			bool can_copy;
+			if (_stage.PublishNew(input, can_copy)) return true;
+			if (!can_copy) return false;
+		} else {
+			input = _stage.OpenStage(0600);
+			if (!input.Valid()) return false;
+		}
+		if (CommitCopy(input)) return true;
+		if (_temporary.empty()) {
+			if (errno == EEXIST) return false;
+			const auto slash = _path.rfind('/');
+			_temporary = slash == std::string::npos ? "." : _path.substr(0, slash);
+		}
+		_recovery = _stage.KeepForRecovery(_temporary);
+		return false;
 	}
+
+	bool InPlace() const { return !_temporary.empty(); }
+	const std::string &RecoveryPath() const { return _recovery; }
 };

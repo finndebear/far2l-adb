@@ -67,6 +67,7 @@ extern "C" {
 	__attribute__ ((visibility("default"))) int sdc_utimens(const char *filename, const struct timespec times[2]);
 	__attribute__ ((visibility("default"))) int sdc_futimens(int fd, const struct timespec times[2]);
 	__attribute__ ((visibility("default"))) int sdc_rename(const char *path1, const char *path2);
+	__attribute__ ((visibility("default"))) int sdc_rename_noreplace(const char *source, const char *destination);
 	__attribute__ ((visibility("default"))) int sdc_symlink(const char *path1, const char *path2);
 	__attribute__ ((visibility("default"))) int sdc_link(const char *path1, const char *path2);
 #if defined(__APPLE__) || defined(__linux__)

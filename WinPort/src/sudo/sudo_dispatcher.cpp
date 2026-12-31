@@ -515,6 +515,10 @@ namespace Sudo
 				OnSudoDispatch_TwoPaths(&rename, bt);
 				break;
 
+			case SUDO_CMD_RENAME_NOREPLACE:
+				OnSudoDispatch_TwoPaths(&RenameNoReplace, bt);
+				break;
+
 			case SUDO_CMD_SYMLINK:
 				OnSudoDispatch_TwoPaths(&symlink, bt);
 				break;

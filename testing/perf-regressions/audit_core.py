@@ -41,6 +41,7 @@ check('No-replace rename rejects dangling links and late arrivals', r'''
 #include <cerrno>
 #include <unistd.h>
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <string>
 #ifdef __APPLE__
 #define WINPORT_HAVE_RENAMEATX_NP
@@ -52,6 +53,8 @@ int RenameNoReplaceAt(int,const char*,int,const char*);
 using BOOL=bool;using DWORD=unsigned;using LPCWSTR=const char*;
 #define WINPORT(n) n
 #define sdc_rename rename
+#define sdc_lstat lstat
+#define sdc_rename_noreplace RenameNoReplace
 #define TRUE true
 #define FALSE false
 int error=0;void SetLastError(int n){error=n;}
@@ -129,5 +132,63 @@ int main(){
     assert(!history.Recall(L"9743") && *history.Recall(L"9744")==L"last");
     history.Remember(L"x",L"y");assert(!history.Recall(L"9745") && history.Recall(L"9744"));
     history.Remember(L"x",L"z");assert(*history.Recall(L"x")==L"z");
+}
+''')
+
+check('Unsupported directory rename falls back only outside the source tree',r'''
+#include <cassert>
+#include <cerrno>
+#include <cstring>
+#include <cstdlib>
+#include <cstdint>
+#include <limits.h>
+#include <string>
+#include <sys/stat.h>
+#include <unistd.h>
+#define sdc_stat stat
+#define sdc_realpath realpath
+enum {FILE_ATTRIBUTE_REPARSE_POINT=1};
+struct FAR_FIND_DATA_EX{mode_t dwUnixMode; unsigned dwFileAttributes; uint64_t UnixDevice, UnixNode;};
+''' + section('far2l/src/copy.cpp','static bool CanCreateMoveDirectory(', 'std::optional<COPY_CODES> ShellCopy::TryRenameDirectory') + r'''
+int main(int argc,char **argv){
+    assert(!chdir(argv[1]) && !mkdir("src",0700) && !mkdir("src/child",0700));
+    assert(!symlink("src/child","alias"));
+    struct stat s{};assert(!stat("src",&s));
+    FAR_FIND_DATA_EX src{s.st_mode,0,uint64_t(s.st_dev),uint64_t(s.st_ino)};
+    for(int err:{EINVAL,ENOSYS,ENOTSUP}){
+        assert(CanCreateMoveDirectory(err,src,"dest"));
+        assert(!CanCreateMoveDirectory(err,src,"src/subdir"));
+        assert(!CanCreateMoveDirectory(err,src,"alias/subdir"));
+    }
+    for(int err:{EEXIST,ENOTEMPTY,EPERM,EIO})
+        assert(!CanCreateMoveDirectory(err,src,"dest"));
+}
+''')
+
+sudo = 'WinPort/src/sudo/sudo_client_api.cpp'
+check('Exclusive rename uses the same operation on a permission retry',r'''
+#include <cassert>
+#include <cerrno>
+#include <string>
+#include <stdexcept>
+enum SudoCommand{SUDO_CMD_RENAME_NOREPLACE};
+struct ClientReconstructCurDir {explicit ClientReconstructCurDir(const char *&){}};
+int localError=EACCES, calls=0;
+int RenameNoReplace(const char*,const char*) {errno=localError;return -1;}
+bool IsAccessDeniedErrno(){return errno==EACCES||errno==EPERM;}
+bool TouchClientConnection(bool modify){return modify;}
+struct ClientTransaction{
+    explicit ClientTransaction(SudoCommand cmd){assert(cmd==SUDO_CMD_RENAME_NOREPLACE);++calls;}
+    int sent=0;
+    void SendStr(const char *s){assert(std::string(s)==(sent++?"to":"from"));}
+    int RecvInt(){assert(sent==2);return -1;}
+    void RecvErrno(){errno=EEXIST;}
+};
+''' + section(sudo,'static int common_two_paths(', 'extern "C" __attribute__ ((visibility("default"))) int sdc_rename(') +
+section(sudo,'extern "C" int sdc_rename_noreplace(', 'extern "C" __attribute__ ((visibility("default"))) int sdc_symlink(') + r'''
+int main(){
+    assert(sdc_rename_noreplace("from","to")==-1 && errno==EEXIST && calls==1);
+    localError=EEXIST;
+    assert(sdc_rename_noreplace("from","to")==-1 && errno==EEXIST && calls==1);
 }
 ''')

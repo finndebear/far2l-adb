@@ -14,6 +14,11 @@ check('Editor Save As and descriptions keep originals on open, write and close f
 #include <iterator>
 #include <cstring>
 
+void RandomStringAppend(std::string &name,size_t,size_t,unsigned){static int n=0;name+=std::to_string(++n);}
+std::string InMyTemp(const char*){return ".";}
+void FDScope::CheckedClose(){if(Valid())close(Detach());}
+int RenameNoReplaceAt(int,const char*,int,const char*){errno=ENOSYS;return -1;}
+int sdc_stat(const char *p,struct stat *s){return stat(p,s);}
 int sdc_open(const char* p,int flags,...){return open(p,flags);}
 int sdc_chown(const char* p,uid_t u,gid_t g){return chown(p,u,g);}
 int sdc_fchmod(int fd,mode_t mode){return fchmod(fd,mode);}
@@ -32,6 +37,7 @@ enum {OK,OPEN_FAIL,WRITE_FAIL,CLOSE_FAIL,TRUNCATE_FAIL,ENCODING_FAIL,FFILEEDIT_N
 int fault=OK;
 struct FARString:std::wstring {
     using std::wstring::wstring;
+    operator const wchar_t*() const{return c_str();}
     std::string GetMB() const{return {begin(),end()};}
 };
 std::wstring StrMB2Wide(const std::string& p){return {p.begin(),p.end()};}
@@ -40,6 +46,7 @@ DWORD GetLastError(){return EIO;}
 struct File {
     int fd=-1;
     ~File(){if(fd>=0)close(fd);}
+    bool AdoptLocalDescriptor(int f){fd=f;return fd>=0 && fault!=OPEN_FAIL;}
     bool Open(const FARString& path,DWORD,DWORD,void*,DWORD mode,DWORD=0){
         assert(mode==CREATE_NEW || mode==OPEN_ALWAYS);
         if(fault==OPEN_FAIL)return false;
@@ -90,11 +97,12 @@ int WideCharToMultiByte(UINT,int,const wchar_t*,int,char* buf,int,void*,void*){
     if(buf)memcpy(buf,"new",4);
     return 4;
 }
+bool DizWriteError(const FARString&,const std::string& = {}){return false;}
 bool write_diz(bool deleted=false){
     FARString strDizFileName=L"desc";
     DWORD FileAttr=0;
     bool Modified=true;
-    std::vector<std::wstring> ChangedNames;
+    std::vector<std::wstring> Changes;
     struct{struct{bool SaveInUTF=false,AnsiByDefault=false,SetHidden=false;} Diz;} Opt;
     struct{bool Deleted;int DizLength;const wchar_t* DizText;} DizData[]={{deleted,3,L"new"}};
     int DizCount=1;

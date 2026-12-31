@@ -150,7 +150,7 @@ void MenuFileToReg(const wchar_t *MenuKey, File &MenuFile, GetFileString &GetStr
 	int MenuStrLength = 0;
 	int KeyNumber = -1, CommandNumber = 0;
 
-	while (GetStr.GetString(&MenuStr, MenuCP, MenuStrLength)) {
+	while (GetStr.GetString(&MenuStr, MenuCP, MenuStrLength) > 0) {
 		FARString strItemKey;
 
 		if (!SingleItemMenu)
@@ -188,7 +188,7 @@ void MenuFileToReg(const wchar_t *MenuKey, File &MenuFile, GetFileString &GetStr
 			FARString strHotKey = MenuStr;
 			FARString strLabel = ChPtr + 1;
 			RemoveLeadingSpaces(strLabel);
-			bool SubMenu = (GetStr.PeekString(&MenuStr, MenuCP, MenuStrLength) && *MenuStr == L'{');
+			bool SubMenu = (GetStr.PeekString(&MenuStr, MenuCP, MenuStrLength) > 0 && *MenuStr == L'{');
 
 			// Support for old 1.x separator format
 			if (MenuCP == CP_OEMCP && strHotKey == L"-" && strLabel.IsEmpty()) {
