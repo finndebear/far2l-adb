@@ -22,6 +22,7 @@ int sdc_stat(const char *p,struct stat *s){return stat(p,s);}
 int sdc_open(const char* p,int flags,...){return open(p,flags);}
 int sdc_chown(const char* p,uid_t u,gid_t g){return chown(p,u,g);}
 int sdc_fchmod(int fd,mode_t mode){return fchmod(fd,mode);}
+int sdc_futimens(int fd,const timespec times[2]){return futimens(fd,times);}
 FDScope::~FDScope(){if(Valid()) close(Detach());}
 int sdc_lstat(const char* p,struct stat* s){return lstat(p,s);}
 int sdc_unlink(const char* p){return unlink(p);}

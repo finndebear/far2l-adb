@@ -4583,7 +4583,8 @@ int ShellCopy::ShellCopyFile(const wchar_t *SrcName, const FAR_FIND_DATA_EX &Src
 				Append != 0, Resume != 0, CopyBuffer, Flags, ProgressState, TakeSource, resumeTarget).Do(copyResumeAccessMode);
 		if (ProgressState.Progress->Cancelled()) return COPY_CANCEL;
 		if (Flags.MOVE && !MoveBeforeDelete) return COPY_CANCEL;
-		if (!destination.PublishFile(strDestName.GetMB(), Flags.COPYACCESSMODE, Flags.COPYXATTR))
+		if (!destination.PublishFile(strDestName.GetMB(), Flags.COPYACCESSMODE, Flags.COPYXATTR,
+				MoveBeforeDelete ? &MoveBeforeDelete->Target : nullptr))
 			return COPY_FAILURE;
 		if (MoveBeforeDelete && destination.Staged() && !MoveBeforeDelete->RefreshPublishedTarget())
 			return COPY_CANCEL;

@@ -347,12 +347,88 @@ public:
 		return false;
 	}
 
-	int CreateExclusive() const
+	static bool CopyContents(int input, int output, bool &partial)
 	{
-		return openat(_parent, _name.c_str(), O_WRONLY | O_CLOEXEC | O_NOFOLLOW | O_CREAT | O_EXCL, 0644);
+		off_t size = 0;
+		char block[16384];
+		for (;;) {
+			ssize_t n = read(input, block, sizeof(block));
+			if (n < 0 && errno == EINTR) continue;
+			if (n < 0) return false;
+			if (!n) break;
+			for (ssize_t pos = 0; pos < n;) {
+				const ssize_t written = write(output, block + pos, n - pos);
+				if (written < 0 && errno == EINTR) continue;
+				if (written <= 0) {
+					if (!written) errno = EIO;
+					return false;
+				}
+				partial = true;
+				pos+= written;
+			}
+			size+= n;
+		}
+		return ftruncate(output, size) == 0;
 	}
 
-	bool PublishFile(const std::string &destination, bool copy_mode, bool copy_xattrs)
+	int CreateExclusive(mode_t mode = 0644) const
+	{
+		return openat(_parent, _name.c_str(), O_WRONLY | O_CLOEXEC | O_NOFOLLOW | O_CREAT | O_EXCL, mode);
+	}
+
+private:
+	// No exclusive rename or hard links. Only write a file that we created
+	// through the held parent, and never unlink a competing directory entry.
+	bool CopyNewTarget(const std::string &destination, int input, const struct stat &staged, struct stat *move_target)
+	{
+		struct stat source{};
+		if (fstat(input, &source)) return false;
+		if (!SameCopyVersion(source, staged) || (move_target && !SameCopyVersion(source, *move_target))) {
+			errno = ESTALE;
+			return false;
+		}
+		FDScope output(CreateExclusive(0600));
+		struct stat created{}, saved{};
+		if (!output.Valid()) return false;
+		while (fstat(output, &created))
+			if (errno != EINTR) return false;
+		bool partial = false;
+		auto transfer = [&]() {
+			if (!CopyContents(input, output, partial) || fstat(input, &source)) return false;
+			if (!SameCopyVersion(source, staged)) {
+				errno = ESTALE;
+				return false;
+			}
+			if ((created.st_uid != staged.st_uid || created.st_gid != staged.st_gid)
+					&& fchown(output, staged.st_uid, staged.st_gid)) return false;
+			const timespec times[] = {staged.st_atim, staged.st_mtim};
+			if (!PreserveCopyAttributes(input, output, true, true) || sdc_fchmod(output, staged.st_mode & 07777)
+					|| sdc_futimens(output, times) || fsync(output) || fstat(output, &saved)) return false;
+			if (saved.st_size == staged.st_size && saved.st_nlink == 1) return true;
+			errno = ESTALE;
+			return false;
+		};
+		int error = transfer() ? 0 : errno;
+		if (close(output.Detach()) && !error) error = errno;
+		struct stat named{}, linked{};
+		const bool ours = !fstatat(_parent, _name.c_str(), &named, AT_SYMLINK_NOFOLLOW)
+				&& named.st_dev == created.st_dev && named.st_ino == created.st_ino;
+		if (error || !ours) {
+			if (ours) unlinkat(_parent, _name.c_str(), 0);
+			errno = error ? error : ESTALE;
+			return false;
+		}
+		if (sdc_stat(destination.c_str(), &linked) || !SameCopyVersion(saved, linked)) {
+			errno = ESTALE;
+			return false;
+		}
+		// A copy creates a different inode. Verify it before deleting a move source.
+		if (move_target) *move_target = saved;
+		return true;
+	}
+
+public:
+	bool PublishFile(const std::string &destination, bool copy_mode, bool copy_xattrs, struct stat *move_target = nullptr)
 	{
 		if (!Staged()) return Publish(destination);
 		if (!_writer.Valid() || !SameStage()) {
@@ -371,8 +447,11 @@ public:
 			}
 			// Publish only to a still-missing name, leaving the link untouched.
 			FDScope input;
+			struct stat staged{};
+			if (fstat(_writer, &staged)) return false;
 			bool can_copy;
-			return PublishNew(input, can_copy);
+			if (PublishNew(input, can_copy)) return true;
+			return can_copy && CopyNewTarget(destination, input, staged, move_target);
 		}
 		FDScope original(openat(_parent, _name.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
 		struct stat current{}, staged{};
@@ -429,33 +508,6 @@ class SaveDestination
 	bool _rewrite_visible = false;
 	struct stat _partial_version{};
 
-	bool CopyContents(int input, int output)
-	{
-		off_t size = 0;
-		char block[16384];
-		for (;;) {
-			ssize_t n = read(input, block, sizeof(block));
-			if (n < 0 && errno == EINTR) continue;
-			if (n < 0) return false;
-			if (!n) break;
-			for (ssize_t pos = 0; pos < n;) {
-				const ssize_t written = write(output, block + pos, n - pos);
-				if (written < 0 && errno == EINTR) continue;
-				if (written <= 0) {
-					if (!written) errno = EIO;
-					return false;
-				}
-				_partial = true;
-				pos+= written;
-			}
-			size+= n;
-		}
-		if (ftruncate(output, size)) return false;
-		// A repair must retain its new version even if only sync or close fails.
-		_partial = _repair;
-		return true;
-	}
-
 	bool CommitCopy(int input)
 	{
 		if ((!_temporary.empty() && fsync(input)) || lseek(input, 0, SEEK_SET) < 0) return false;
@@ -471,7 +523,9 @@ class SaveDestination
 			errno = ESTALE;
 			return false;
 		}
-		const bool written = CopyContents(input, output);
+		const bool written = CopyDestination::CopyContents(input, output, _partial);
+		// Retain the new repair version even if only sync or close fails.
+		if (written) _partial = _repair;
 		int error = written ? 0 : errno;
 		while (_partial && fstat(output, &_partial_version)) {
 			if (errno == EINTR) continue;

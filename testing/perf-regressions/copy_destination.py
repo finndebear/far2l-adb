@@ -2,6 +2,7 @@ from common import check
 
 check('Core copy preserves hard links and keeps an existing destination until publication', r'''
 #include <fcntl.h>
+#include <cassert>
 #include <unistd.h>
 #include <cerrno>
 #include <sys/stat.h>
@@ -24,6 +25,7 @@ static int tryMkdirAt(int parent,const char* name,mode_t mode){
     return result;
 }
 static bool noLinks=false;
+static bool competingTarget=false;
 static int failDirectory=0;
 template<typename... Args>
 static int tryOpenAt(int parent,const char* name,int flags,Args... args){
@@ -43,6 +45,10 @@ static ssize_t tryWrite(int fd,const void *data,size_t len){
     return write(fd,data,len);
 }
 static int tryLink(int from,const char *src,int to,const char *dst,int flags){
+    if(competingTarget){
+        int fd=openat(to,dst,O_CREAT|O_EXCL|O_WRONLY,0600);
+        assert(fd>=0 && write(fd,"other",5)==5 && !close(fd));
+    }
     if(noLinks){errno=ENOTSUP;return -1;}
     return linkat(from,src,to,dst,flags);
 }
@@ -60,7 +66,6 @@ static int tryLink(int from,const char *src,int to,const char *dst,int flags){
 #undef write
 #undef linkat
 #include <cstdarg>
-#include <cassert>
 #include <fstream>
 #include <iterator>
 
@@ -103,6 +108,7 @@ int sdc_open(const char* path, int flags, ...) {
     return open(path,flags,mode);
 }
 int sdc_chown(const char* path, uid_t uid, gid_t gid) { return chown(path, uid, gid); }
+int sdc_futimens(int fd,const timespec times[2]){return futimens(fd,times);}
 int sdc_fchmod(int fd, mode_t mode) {
     if (fail_mode) { errno = EPERM; return -1; }
     return fchmod(fd, mode);
@@ -186,6 +192,35 @@ int main(int argc, char** argv) {
     }
     noLinks=false;
     assert(!stat("dest",&identity));
+    assert(!symlink("missing-fallback","dangling-fallback"));
+    noLinks=true;
+    for(int fault:{1,2,0}){
+        CopyDestination d;
+        assert(d.Prepare("source","dangling-fallback",false));
+        int fd=d.OpenStage(0600);
+        const timespec times[]={{1700000000,0},{1700000100,0}};
+        struct stat version{};
+        assert(fd>=0 && write(fd,"copied",6)==6 && !fchmod(fd,0640));
+        assert(!futimens(fd,times) && !fstat(fd,&version) && !close(fd));
+        if(fault==1){
+            competingTarget=true;
+            assert(!d.PublishFile("dangling-fallback",false,false) && errno==EEXIST);
+            competingTarget=false;
+            assert(Read("missing-fallback")=="other" && !unlink("missing-fallback"));
+        }else if(fault==2){
+            failAfter=1;
+            assert(!d.PublishFile("dangling-fallback",false,false) && errno==ENOSPC);
+            failAfter=-1;
+            assert(access("missing-fallback",F_OK) && errno==ENOENT);
+        }else{
+            assert(d.PublishFile("dangling-fallback",false,false,&version));
+            struct stat published{};
+            assert(!stat("dangling-fallback",&published) && SameCopyVersion(published,version));
+            assert((published.st_mode&0777)==0640 && published.st_mtime==times[1].tv_sec);
+            assert(Read("missing-fallback")=="copied");
+        }
+    }
+    noLinks=false;
     assert(!mkdir("links",0700) && !symlink("../missing","links/dangling"));
     assert(!symlink("links/dangling","chain"));
     for(int conflict:{1,2,0}){
