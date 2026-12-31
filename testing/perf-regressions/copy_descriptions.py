@@ -116,6 +116,7 @@ int StrCmpNI(const wchar_t *a,const wchar_t *b,size_t n){return wcsncasecmp(a,b,
 int StrLength(const wchar_t *s){return wcslen(s);}
 bool IsSpace(wchar_t c){return c==L' ' || c==L'\t';}
 bool IsSpaceOrEos(wchar_t c){return !c || IsSpace(c);}
+bool IsEol(wchar_t c){return c==L'\r' || c==L'\n';}
 int DizList::GetDizPosEx(const wchar_t *s,int *p){
     return GetDizPos(wcscmp(s,L"requested") ? s : L"legacy",p);
 }
@@ -183,7 +184,7 @@ struct FormatString:std::wstring{
 ''' + section(f,'bool DizList::NameLess::operator()', 'void DizList::PR_ReadingMsg') +
 section(f,'bool DizList::AddRecord(', 'const wchar_t *DizList::GetDizTextAddr') +
 section(f,'int DizList::GetDizPos(', 'static bool DizWriteError(') +
-section(f,'bool DizList::Flush(', 'bool DizList::Write(') +
+section(f,'bool DizList::SameRecord(', 'bool DizList::Write(') +
 section(f,'bool DizList::AddDizText(', 'bool DizList::CopyDiz(') + r'''
 int main(){
     DizList a,b;
@@ -232,6 +233,20 @@ int main(){
     disk.back().pop_back();
     assert(a.Flush(L"/same"));
     assert((disk==Entries{L"DUP next",L" next continuation",L"dup replacement"}));
+    for(bool conflict:{false,true}){
+        disk={L"item old"};
+        assert(a.Read(L"/same") && a.AddDizText(L"item",L"replacement "));
+        assert(a.AddRecord(L" tail\t") && a.AddRecord(L"  "));
+        failSync=true;assert(!a.Flush(L"/same"));failSync=false;
+        disk={L"item replacement",conflict ? L" changed" : L" tail"};
+        assert(a.AddDizText(L"item",L"corrected"));
+        if(conflict){
+            assert(!a.Flush(L"/same") && a.Modified && errno==ESTALE);
+            assert(disk.back()==L" changed");
+        }else{
+            assert(a.Flush(L"/same") && disk==Entries{L"item corrected"});
+        }
+    }
     disk={L"old text",L"keep original"};
     assert(a.Read(L"/same") && a.AddDizText(L"old",L"retained") && a.AddDizText(L"keep",L"changed"));
     failWrite=true;assert(!a.Flush(L"/same"));failWrite=false;

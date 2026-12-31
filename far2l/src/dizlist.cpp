@@ -357,15 +357,6 @@ int DizList::RecordEnd(int pos) const
 	return pos;
 }
 
-bool DizList::SameRecord(int pos, const DizList &other, int otherPos) const
-{
-	const int end = RecordEnd(pos);
-	if (end - pos != other.RecordEnd(otherPos) - otherPos) return false;
-	for (; pos < end; ++pos, ++otherPos)
-		if (wcscmp(DizData[pos].DizText, other.DizData[otherPos].DizText)) return false;
-	return true;
-}
-
 bool DizList::DeleteDiz(const wchar_t *Name)
 {
 	int DizPos = GetDizPosEx(Name, nullptr);
@@ -446,6 +437,27 @@ bool DizList::CanRepair() const
 	struct stat current{};
 	if (sdc_stat(strDizFileName.GetMB().c_str(), &current)) return false;
 	return SameCopyVersion(current, PartialVersion);
+}
+
+bool DizList::SameRecord(int pos, const DizList &other, int otherPos) const
+{
+	// Match Read: trim each line and omit empty continuations. Keep leading
+	// whitespace and the retained strings themselves intact.
+	auto nextLine = [](const DizRecord *data, int &index, int end) {
+		while (index < end) {
+			const auto &row = data[index++];
+			std::wstring_view line(row.DizText, row.DizLength);
+			while (!line.empty() && (IsSpace(line.back()) || IsEol(line.back())))
+				line.remove_suffix(1);
+			if (!line.empty()) return line;
+		}
+		return std::wstring_view{};
+	};
+	const int end = RecordEnd(pos), otherEnd = other.RecordEnd(otherPos);
+	while (pos < end || otherPos < otherEnd) {
+		if (nextLine(DizData, pos, end) != nextLine(other.DizData, otherPos, otherEnd)) return false;
+	}
+	return true;
 }
 
 bool DizList::Flush(const wchar_t *Path, const wchar_t *DizName, bool keepMerged)
