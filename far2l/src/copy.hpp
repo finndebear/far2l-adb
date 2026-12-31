@@ -216,6 +216,7 @@ class ShellCopy
 	std::vector<FARString> PendingDizDeletes;
 	std::vector<FARString> PendingDizRenames;
 	FARString strDestDizPath;
+	bool SharedDizDirectory = false;
 	FARString strCopiedName;
 	FARString strRenamedName;
 	FARString strRenamedFilesPath;
@@ -300,7 +301,8 @@ class ShellCopy
 	void CreatePath(FARString &path);
 	bool CopyDiz(const wchar_t *source, const wchar_t *destination);
 	const FARString &DizDestination(const FARString &source) const;
-	void FinishDizMove(const FARString &source, const FARString &renamed);
+	bool SameDizDirectory() const;
+	void FinishDizMove(const FARString &source, const FARString &destination);
 	void FlushDiz();
 	void UnlockFrame();
 	void Start(const std::shared_ptr<ShellCopy> &self, Panel *SrcPanel, int Move, int Link,

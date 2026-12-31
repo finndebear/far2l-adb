@@ -1222,16 +1222,26 @@ const FARString &ShellCopy::DizDestination(const FARString &source) const
 	return strCopiedName.IsEmpty() ? source : strCopiedName;
 }
 
-void ShellCopy::FinishDizMove(const FARString &source, const FARString &renamed)
+bool ShellCopy::SameDizDirectory() const
 {
-	if (renamed.IsEmpty()) {
+	// Absolute names and filtered moves can omit strRenamedName. Directory
+	// aliases can also refer to the same descriptions under different paths.
+	struct stat src{}, dst{};
+	if (!sdc_stat(SourceDir.GetMB().c_str(), &src) && !sdc_stat(strDestDizPath.GetMB().c_str(), &dst))
+		return src.st_dev == dst.st_dev && src.st_ino == dst.st_ino;
+	return CmpFullNames(SourceDir, strDestDizPath);
+}
+
+void ShellCopy::FinishDizMove(const FARString &source, const FARString &destination)
+{
+	if (!SharedDizDirectory) {
 		PendingDizDeletes.emplace_back(source);
 		return;
 	}
 	// A rename edits one description file. AddDizText already replaced
 	// the original record when the new spelling compares equal.
 	const auto *old = PointToName(source);
-	if (StrCmpI(old, renamed)) DestDiz.DeleteDiz(old);
+	if (StrCmpI(old, PointToName(destination))) DestDiz.DeleteDiz(old);
 	if (!Background) PendingDizRenames.emplace_back(old);
 }
 
@@ -2812,7 +2822,7 @@ COPY_CODES ShellCopy::CopyFileTree(const wchar_t *Dest)
 					if (CopyCode == COPY_SUCCESS_MOVE) {
 						if (!strDestDizPath.IsEmpty()) {
 							if (CopyDiz(strSelName, DizDestination(strSelName)))
-								FinishDizMove(strSelName, strRenamedName);
+								FinishDizMove(strSelName, DizDestination(strSelName));
 						}
 
 						if (Background) CompleteSelection(strSelName);
@@ -2863,10 +2873,10 @@ COPY_CODES ShellCopy::CopyFileTree(const wchar_t *Dest)
 
 			bool copiedDiz = false;
 			// Recursive transfers can overwrite the last result name.
-			FARString renamedDiz;
+			FARString dizTarget;
 			if (CopyCode == COPY_SUCCESS && !strDestDizPath.IsEmpty()) {
-				renamedDiz = strRenamedName;
-				copiedDiz = CopyDiz(strSelName, DizDestination(strSelName));
+				dizTarget = DizDestination(strSelName);
+				copiedDiz = CopyDiz(strSelName, dizTarget);
 			}
 
 			/*
@@ -3030,7 +3040,7 @@ COPY_CODES ShellCopy::CopyFileTree(const wchar_t *Dest)
 						DeleteTreeName(strSelName);
 
 						if (copiedDiz)
-							FinishDizMove(strSelName, renamedDiz);
+							FinishDizMove(strSelName, dizTarget);
 					}
 				}
 			} else if (Flags.MOVE && CopyCode == COPY_SUCCESS) {
@@ -3040,7 +3050,7 @@ COPY_CODES ShellCopy::CopyFileTree(const wchar_t *Dest)
 					return COPY_CANCEL;
 
 				if (DeleteCode == COPY_SUCCESS && copiedDiz)
-					FinishDizMove(strSelName, renamedDiz);
+					FinishDizMove(strSelName, dizTarget);
 			}
 
 			CompleteSelection(strSelName);
@@ -4523,6 +4533,7 @@ void ShellCopy::SetDestDizPath(const wchar_t *DestPath)
 		if (!UpdateDiz)
 			strDestDizPath.Clear();
 
+		SharedDizDirectory = Flags.MOVE && !strDestDizPath.IsEmpty() && SameDizDirectory();
 		if (!strDestDizPath.IsEmpty())
 			InterThreadCall<bool>([&]() { return DestDiz.Read(strDestDizPath, nullptr, Background); });
 

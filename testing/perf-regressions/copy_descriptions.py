@@ -6,10 +6,19 @@ check('Move description deletion waits for a successful destination save', r'''
 #include <cassert>
 #include <string>
 #include <vector>
+#include <sys/stat.h>
+#include <cstring>
 struct FARString:std::wstring{
     using std::wstring::wstring;
     bool IsEmpty()const{return empty();}
+    std::string GetMB() const{return {begin(),end()};}
 };
+int sdc_stat(const char *p,struct stat *st){
+    if(!strcmp(p,"missing"))return -1;
+    st->st_ino=!strcmp(p,"dest") ? 2 : 1;
+    return 0;
+}
+bool CmpFullNames(const FARString &a,const FARString &b){return a==b;}
 const wchar_t *PointToName(const FARString& s){return s.c_str()+(s.rfind(L'/')+1);}
 int StrCmpI(const wchar_t* a,const FARString &b){return wcscasecmp(a,b.c_str());}
 struct List{
@@ -27,6 +36,8 @@ struct ShellCopy{
     List DestDiz,SourceDiz;
     List *SrcPanel=&SourceDiz;
     bool Background=false;
+    bool SharedDizDirectory=false;
+    bool SameDizDirectory() const;
     void FinishDizMove(const FARString&,const FARString&);
     void FlushDiz();
 };
@@ -36,7 +47,8 @@ int main(){
         ShellCopy op;
         op.Background=background;
         const auto name=background ? L"source/file" : L"file";
-        op.PendingDizDeletes.emplace_back(name);
+        op.SharedDizDirectory=op.SameDizDirectory();
+        op.FinishDizMove(name,L"file");
         op.DestDiz.ok=false;
         op.FlushDiz();
         assert(op.DestDiz.flushed && !op.SourceDiz.deleted && !op.SourceDiz.flushed);
@@ -48,6 +60,8 @@ int main(){
         assert(op.SourceDiz.deleted && op.SourceDiz.flushed && op.PendingDizDeletes.empty());
         ShellCopy rename;
         rename.Background=background;
+        rename.strDestDizPath=rename.SourceDir;
+        rename.SharedDizDirectory=rename.SameDizDirectory();
         rename.strRenamedName=FARString(L"new");
         assert(rename.DizDestination(name)==L"new");
         rename.FinishDizMove(name,rename.DizDestination(name));
@@ -59,6 +73,17 @@ int main(){
         rename.FlushDiz();
         assert(rename.DestDiz.saved && rename.DestDiz.deleted && !rename.SourceDiz.deleted);
         assert(rename.SourceDiz.renamed==!background && !rename.SourceDiz.flushed);
+        for(const auto path:{L"source",L"alias",L"missing"}){
+            ShellCopy filtered;
+            filtered.strDestDizPath=FARString(path);
+            if(filtered.strDestDizPath==L"missing")filtered.SourceDir=filtered.strDestDizPath;
+            filtered.strCopiedName=FARString(L"FILE");
+            filtered.SharedDizDirectory=filtered.SameDizDirectory();
+            filtered.FinishDizMove(name,filtered.DizDestination(name));
+            filtered.FlushDiz();
+            assert(filtered.DestDiz.saved && !filtered.DestDiz.deleted);
+            assert(filtered.SourceDiz.renamed && !filtered.SourceDiz.flushed && !filtered.SourceDiz.deleted);
+        }
     }
 }
 ''')
