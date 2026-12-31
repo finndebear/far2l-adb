@@ -1502,6 +1502,7 @@ int FileEditor::LoadFile(const wchar_t *Name, int &UserBreak)
 		Detect = GetFileFormat(EditFile, dwCP, &bSignatureDetected, Opt.EdOpt.AutoDetectCodePage != 0, &readError);
 		if (readError) {
 			SysErrorCode = WINPORT(GetLastError)();
+			UserBreak = -1;
 			Flags.Set(FFILEEDIT_OPENFAILED);
 			EditFile.Close();
 			return FALSE;
@@ -1550,6 +1551,7 @@ int FileEditor::LoadFile(const wchar_t *Name, int &UserBreak)
 	while ((GetCode = GetStr.GetString(&Str, m_codepage, StrLength))) {
 		if (GetCode == -1) {
 			SysErrorCode = WINPORT(GetLastError)();
+			UserBreak = -1;
 			m_editor->EndBulkLoad();
 			Flags.Set(FFILEEDIT_OPENFAILED);
 			EditFile.Close();
