@@ -1257,9 +1257,9 @@ void ShellCopy::FlushDiz()
 	std::vector<FARString> pending, renamed;
 	pending.swap(PendingDizDeletes);
 	renamed.swap(PendingDizRenames);
-	if (strDestDizPath.IsEmpty() || !DestDiz.Flush(strDestDizPath))
+	if (strDestDizPath.IsEmpty() || !DestDiz.Flush(strDestDizPath, nullptr, !renamed.empty()))
 		return;
-	for (const auto &name : renamed) SrcPanel->DizRenameSaved(name);
+	for (const auto &name : renamed) SrcPanel->DizRenameSaved(name, DestDiz);
 	if (pending.empty()) return;
 
 	if (Background) {
@@ -4540,7 +4540,10 @@ void ShellCopy::SetDestDizPath(const wchar_t *DestPath)
 
 		SharedDizDirectory = Flags.MOVE && !strDestDizPath.IsEmpty() && SameDizDirectory();
 		if (!strDestDizPath.IsEmpty())
-			InterThreadCall<bool>([&]() { return DestDiz.Read(strDestDizPath, nullptr, Background); });
+			InterThreadCall<bool>([&]() {
+				SudoClientRegion region;
+				return DestDiz.Read(strDestDizPath, nullptr, Background);
+			});
 
 		Flags.DIZREAD = true;
 	}

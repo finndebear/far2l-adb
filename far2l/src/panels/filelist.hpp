@@ -434,7 +434,7 @@ public:
 	virtual void FlushDiz();
 	virtual void GetDizName(FARString &strDizName);
 	virtual bool CopyDiz(const wchar_t *Name, const wchar_t *DestName, DizList *DestDiz);
-	virtual void DizRenameSaved(const wchar_t *Name);
+	virtual void DizRenameSaved(const wchar_t *Name, const DizList &committed);
 	virtual int IsFullScreen();
 	virtual int IsDizDisplayed();
 	virtual int IsColumnDisplayed(int Type);

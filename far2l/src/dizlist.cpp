@@ -348,6 +348,24 @@ int DizList::GetDizPos(const wchar_t *Name, int *TextPos)
 	return it->second;
 }
 
+int DizList::RecordEnd(int pos) const
+{
+	while (++pos < DizCount) {
+		const auto *text = DizData[pos].DizText;
+		if (*text && !IsSpace(*text)) break;
+	}
+	return pos;
+}
+
+bool DizList::SameRecord(int pos, const DizList &other, int otherPos) const
+{
+	const int end = RecordEnd(pos);
+	if (end - pos != other.RecordEnd(otherPos) - otherPos) return false;
+	for (; pos < end; ++pos, ++otherPos)
+		if (wcscmp(DizData[pos].DizText, other.DizData[otherPos].DizText)) return false;
+	return true;
+}
+
 bool DizList::DeleteDiz(const wchar_t *Name)
 {
 	int DizPos = GetDizPosEx(Name, nullptr);
@@ -357,24 +375,22 @@ bool DizList::DeleteDiz(const wchar_t *Name)
 
 	const auto &record = DizData[DizPos];
 	// GetDizPosEx may have matched a different spelling via the original code page.
-	Changes.push_back({std::wstring(record.DizText + record.NameStart, record.NameLength), -1});
-	auto it = Index.find(std::wstring_view(record.DizText + record.NameStart, record.NameLength));
-	if (it != Index.end()) Index.erase(it);
-	DizData[DizPos++].Deleted = true;
-
-	while (DizPos < DizCount) {
-		if (*DizData[DizPos].DizText && !IsSpace(DizData[DizPos].DizText[0]))
-			break;
-
-		DizData[DizPos].Deleted = true;
-		DizPos++;
-	}
+	const std::wstring_view key(record.DizText + record.NameStart, record.NameLength);
+	auto range = Index.equal_range(key);
+	if (range.first == range.second) return false;
+	auto next = range.first;
+	++next;
+	Changes.push_back({std::wstring(key), -1, DizPos, next == range.second ? -1 : next->second,
+			Index.count(key)});
+	Index.erase(range.first);
+	const int end = RecordEnd(DizPos);
+	while (DizPos < end) DizData[DizPos++].Deleted = true;
 
 	Modified = true;
 	return true;
 }
 
-bool DizList::RenameSaved(const wchar_t *Name)
+bool DizList::RenameSaved(const wchar_t *Name, const DizList &committed)
 {
 	// The destination merge already removed this key. Retire only its
 	// pending edits, without issuing another deletion against a duplicate.
@@ -397,6 +413,20 @@ bool DizList::RenameSaved(const wchar_t *Name)
 	}
 	Changes.resize(kept);
 	FailedChanges = applied;
+	// Panel items may still borrow the original strings. Leave their storage
+	// intact and append refreshed rows without shifting unrelated edits.
+	const auto previous = Index.equal_range(key);
+	for (auto it = previous.first; it != previous.second; ++it) {
+		const int end = RecordEnd(it->second);
+		for (int i = it->second; i < end; ++i) DizData[i].Deleted = true;
+	}
+	Index.erase(previous.first, previous.second);
+	const auto saved = committed.Index.equal_range(key);
+	for (auto it = saved.first; it != saved.second; ++it) {
+		const int end = committed.RecordEnd(it->second);
+		for (int i = it->second; i < end; ++i)
+			if (!AddRecord(committed.DizData[i].DizText)) return false;
+	}
 	Modified = !Changes.empty();
 	return !Modified;
 }
@@ -418,7 +448,7 @@ bool DizList::CanRepair() const
 	return SameCopyVersion(current, PartialVersion);
 }
 
-bool DizList::Flush(const wchar_t *Path, const wchar_t *DizName)
+bool DizList::Flush(const wchar_t *Path, const wchar_t *DizName, bool keepMerged)
 {
 	if (!Modified) return true;
 	// Plugin exports write a complete description list to a new temporary file.
@@ -427,6 +457,8 @@ bool DizList::Flush(const wchar_t *Path, const wchar_t *DizName)
 	// Serialize the read/merge/write transaction with panel edits and other jobs.
 	// No worker holds a filesystem lock while Far is displaying an error dialog.
 	return InterThreadCall<bool>([&]() {
+		// The background copy's sudo region belongs to the worker thread.
+		SudoClientRegion region;
 		DizList latest;
 		if (PartialWrite) {
 			// A partial overwrite may still parse as valid text. Rebuild from
@@ -453,7 +485,23 @@ bool DizList::Flush(const wchar_t *Path, const wchar_t *DizName)
 		// Replay edits in order. A surviving duplicate is not an update to a deleted record.
 		for (size_t index = first; index < Changes.size(); ++index) {
 			const auto &change = Changes[index];
-			latest.DeleteDiz(change.name.c_str());
+			// A second panel may already have removed the selected duplicate.
+			// Compare its text and continuation lines before replaying a deletion.
+			if (change.original >= 0) {
+				auto it = latest.Index.find(change.name);
+				if (it != latest.Index.end()) {
+					const auto count = latest.Index.count(change.name);
+					if (count == change.count && SameRecord(change.original, latest, it->second)) {
+						latest.DeleteDiz(change.name.c_str());
+					} else if (count + 1 != change.count || change.next < 0
+							|| !SameRecord(change.next, latest, it->second)) {
+						errno = ESTALE;
+						return DizWriteError(Path);
+					}
+				}
+			} else {
+				latest.DeleteDiz(change.name.c_str());
+			}
 			if (change.record < 0)
 				continue;
 			for (int i = change.record; i < DizCount; ++i) {
@@ -487,6 +535,14 @@ bool DizList::Flush(const wchar_t *Path, const wchar_t *DizName)
 		FailedWrite.clear();
 		FailedChanges = 0;
 		latest.GetDizName(strDizFileName);
+		// Only the copy operation's private destination list opts in. A panel
+		// must keep its borrowed strings alive until its next refresh.
+		if (keepMerged) {
+			std::swap(DizData, latest.DizData);
+			std::swap(DizCount, latest.DizCount);
+			Index.swap(latest.Index);
+			OrigCodePage = latest.OrigCodePage;
+		}
 		Modified = false;
 		Changes.clear();
 		return true;

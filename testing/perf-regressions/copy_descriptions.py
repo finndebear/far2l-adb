@@ -24,10 +24,11 @@ int StrCmpI(const wchar_t* a,const FARString &b){return wcscasecmp(a,b.c_str());
 struct List{
     bool ok=true,saved=false,deleted=false,flushed=false,renamed=false;
     bool replaced=false;
-    bool Flush(const FARString&){flushed=true;return saved=ok;}
+    bool Flush(const FARString&,const wchar_t* = nullptr,bool=false){flushed=true;return saved=ok;}
     void DeleteDiz(const FARString& name){assert(name==L"file");deleted=true;}
     void FlushDiz(){Flush(L"source");}
-    void DizRenameSaved(const FARString& name){
+    void DizRenameSaved(const FARString& name,const List& destination){
+        assert(destination.saved);
         if(name==L"file")renamed=true;
         else {assert(name==L"new");replaced=true;}
     }
@@ -119,6 +120,11 @@ int DizList::GetDizPosEx(const wchar_t *s,int *p){
     return GetDizPos(wcscmp(s,L"requested") ? s : L"legacy",p);
 }
 std::mutex dispatch;
+thread_local int regions=0;
+struct SudoClientRegion {
+    SudoClientRegion(){++regions;}
+    ~SudoClientRegion(){--regions;}
+};
 template<class T,class F> T InterThreadCall(F action){std::lock_guard<std::mutex> lock(dispatch);return action();}
 using Entries=std::vector<std::wstring>;
 Entries disk{L"moved old",L"kept unchanged"};
@@ -134,7 +140,8 @@ int testStat(int,struct stat *s){*s=version;return 0;}
 #define fstat testStat
 ''' + section(f,'static std::mutex DizFailureMutex;', 'bool DizList::Read(') + r'''
 #undef fstat
-bool DizList::Read(const wchar_t*,const wchar_t*,bool){
+bool DizList::Read(const wchar_t*,const wchar_t*,bool silent){
+    if(silent)assert(regions);
     Reset();
     if(!DizCanRead(0))return false;
     for(const auto &s:disk){
@@ -144,6 +151,7 @@ bool DizList::Read(const wchar_t*,const wchar_t*,bool){
     return true;
 }
 bool DizList::Write(const wchar_t*,const wchar_t*,bool repair){
+    assert(regions);
     if(!Modified)return true;
     if(repair)assert(PartialVersion.st_size==7);
     if(!DizCount)assert(repair);
@@ -192,6 +200,17 @@ int main(){
     failWrite=false;assert(a.Flush(L"/same"));
     assert((disk==Entries{L"DUP next",L" next continuation"}));
     disk=original;
+    assert(a.Read(L"/same") && b.Read(L"/same"));
+    assert(a.DeleteDiz(L"dup") && b.DeleteDiz(L"dup"));
+    failWrite=true;assert(!a.Flush(L"/same") && !b.Flush(L"/same"));failWrite=false;
+    assert(a.AddDizText(L"left",L"edit") && b.AddDizText(L"right",L"edit"));
+    assert(a.Flush(L"/same") && b.Flush(L"/same") && !regions);
+    assert((disk==Entries{L"DUP next",L" next continuation",L"left edit",L"right edit"}));
+    disk=original;
+    assert(a.Read(L"/same") && a.DeleteDiz(L"dup"));
+    disk[1]=L" changed continuation";
+    assert(!a.Flush(L"/same") && disk.size()==4 && disk[1]==L" changed continuation");
+    disk=original;
     assert(a.Read(L"/same") && a.DeleteDiz(L"dup"));
     failSync=true;
     assert(!a.Flush(L"/same") && a.Modified);
@@ -217,7 +236,7 @@ int main(){
     assert(a.Read(L"/same") && a.AddDizText(L"old",L"retained") && a.AddDizText(L"keep",L"changed"));
     failWrite=true;assert(!a.Flush(L"/same"));failWrite=false;
     disk={L"OLD duplicate",L"keep original",L"new retained"};
-    assert(!a.RenameSaved(L"old") && a.Flush(L"/same"));
+    assert(b.Read(L"/same") && !a.RenameSaved(L"old",b) && a.Flush(L"/same"));
     assert((disk==Entries{L"OLD duplicate",L"new retained",L"keep changed"}));
     for(bool deletion:{false,true}){
         disk={L"old moved",L"new replaced",L"keep original"};
@@ -225,8 +244,12 @@ int main(){
         assert(deletion ? a.DeleteDiz(L"new") : a.AddDizText(L"new",L"stale"));
         assert(a.DeleteDiz(L"keep"));
         failWrite=true;assert(!a.Flush(L"/same"));failWrite=false;
-        disk={L"new moved",L"keep original"};
-        assert(!a.RenameSaved(L"old") && !a.RenameSaved(L"new"));
+        assert(b.Read(L"/same") && b.DeleteDiz(L"old") && b.AddDizText(L"new",L"moved"));
+        assert(b.Flush(L"/same",nullptr,true));
+        assert(!a.RenameSaved(L"old",b) && !a.RenameSaved(L"new",b));
+        assert(a.GetDizPos(L"old",nullptr)<0);
+        const int row=a.GetDizPos(L"new",nullptr);
+        assert(row>=0 && !wcscmp(a.DizData[row].DizText,L"new moved"));
         assert(a.Flush(L"/same") && disk==Entries{L"new moved"});
     }
     disk={L"legacy old",L"c keep"};

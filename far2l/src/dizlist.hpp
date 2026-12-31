@@ -65,6 +65,9 @@ private:
 	struct Change {
 		std::wstring name;
 		int record; // -1 for deletion, otherwise the newly appended record
+		int original = -1;
+		int next = -1;
+		size_t count = 0;
 	};
 	std::vector<Change> Changes;
 	std::vector<std::wstring> FailedWrite;
@@ -73,6 +76,8 @@ private:
 	bool RewriteVisible = false;
 	struct stat PartialVersion{};
 	bool CanRepair() const;
+	int RecordEnd(int pos) const;
+	bool SameRecord(int pos, const DizList &other, int otherPos) const;
 
 private:
 	int GetDizPos(const wchar_t *Name, int *TextPos);
@@ -89,8 +94,8 @@ public:
 	void Reset();
 	const wchar_t *GetDizTextAddr(const wchar_t *Name, const int64_t FileSize);
 	bool DeleteDiz(const wchar_t *Name);
-	bool RenameSaved(const wchar_t *Name);
-	bool Flush(const wchar_t *Path, const wchar_t *DizName = nullptr);
+	bool RenameSaved(const wchar_t *Name, const DizList &committed);
+	bool Flush(const wchar_t *Path, const wchar_t *DizName = nullptr, bool keepMerged = false);
 	bool AddDizText(const wchar_t *Name, const wchar_t *DizText);
 	bool CopyDiz(const wchar_t *Name, const wchar_t *DestName, DizList *DestDiz);
 	void GetDizName(FARString &strDizName);
