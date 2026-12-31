@@ -711,14 +711,16 @@ size_t EstimateEncodingValidity(bool rev, const void *buf, size_t size)
 	return out;
 }
 
-static bool GetFileFormatByHeuristics(File &file, UINT &nCodePage)
+static bool GetFileFormatByHeuristics(File &file, UINT &nCodePage, bool *readError)
 {
-	file.SetPointer(0, nullptr, FILE_BEGIN);
+	if (readError) *readError = true;
+	if (!file.SetPointer(0, nullptr, FILE_BEGIN)) return false;
 	std::vector<BYTE> Buffer(0x8000);	// std::vector guarantees proper alignment (>=alignof(std::max_align_t))
 	DWORD ReadSize = 0;
 	bool ReadResult = file.Read(Buffer.data(), Buffer.size(), &ReadSize);
-	file.SetPointer(0, nullptr, FILE_BEGIN);
-	if (!ReadResult || ReadSize < 2)
+	if (!file.SetPointer(0, nullptr, FILE_BEGIN) || !ReadResult) return false;
+	if (readError) *readError = false;
+	if (ReadSize < 2)
 		return false;
 
 	const auto Val16LE = EstimateEncodingValidity<uint16_t>(false, Buffer.data(), ReadSize);
@@ -753,10 +755,12 @@ static bool GetFileFormatByHeuristics(File &file, UINT &nCodePage)
 	return false;
 }
 
-bool GetFileFormat(File &file, UINT &nCodePage, bool *pSignatureFound, bool bUseHeuristics)
+bool GetFileFormat(File &file, UINT &nCodePage, bool *pSignatureFound, bool bUseHeuristics, bool *pReadError)
 {
+	if (pReadError) *pReadError = false;
 	bool bSignatureFound = false;
 	if (!ReadFileSignature(file, nCodePage, bSignatureFound)) {
+		if (pReadError) *pReadError = true;
 		if (pSignatureFound) *pSignatureFound = false;
 		return false;
 	}
@@ -770,7 +774,7 @@ bool GetFileFormat(File &file, UINT &nCodePage, bool *pSignatureFound, bool bUse
 	if (!bUseHeuristics)
 		return false;
 
-	return GetFileFormatByHeuristics(file, nCodePage);
+	return GetFileFormatByHeuristics(file, nCodePage, pReadError);
 }
 
 bool GetFileFormat2(FARString strFileName, UINT &nCodePage, bool *pSignatureFound, bool bUseHeuristics,

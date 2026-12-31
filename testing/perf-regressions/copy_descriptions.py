@@ -267,6 +267,16 @@ int main(){
         assert(row>=0 && !wcscmp(a.DizData[row].DizText,L"new moved"));
         assert(a.Flush(L"/same") && disk==Entries{L"new moved"});
     }
+    disk={L"old moved",L"new. replaced",L"keep original"};
+    assert(a.Read(L"/same") && b.Read(L"/same"));
+    failWrite=true;
+    assert(a.AddDizText(L"new",L"stale1") && !a.Flush(L"/same"));
+    assert(a.AddDizText(L"new",L"stale2") && !a.Flush(L"/same"));
+    failWrite=false;
+    assert(a.AddDizText(L"keep",L"changed"));
+    assert(b.DeleteDiz(L"old") && b.AddDizText(L"new",L"moved") && b.Flush(L"/same",nullptr,true));
+    assert(!a.RenameSaved(L"old",b) && !a.RenameSaved(L"new",b) && a.Flush(L"/same"));
+    assert((disk==Entries{L"new moved",L"keep changed"}));
     disk={L"legacy old",L"c keep"};
     assert(a.Read(L"/same") && a.DeleteDiz(L"requested"));
     failWrite=true;assert(!a.Flush(L"/same"));

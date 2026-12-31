@@ -2,6 +2,7 @@
 """Exercise real F5 batches in a TESTING=YES far2l terminal build."""
 
 import argparse
+import errno
 import os
 import pathlib
 import stat
@@ -242,6 +243,22 @@ def run(executable, scenario, batch_selected):
             terminal.close()
 
 
+def batch_unavailable():
+    if sys.platform == "darwin":
+        return None
+    if not sys.platform.startswith("linux") or not hasattr(os, "O_TMPFILE"):
+        return f"small-file batching unavailable on {sys.platform}"
+    with tempfile.TemporaryDirectory(prefix="far2l-f5-probe-") as directory:
+        try:
+            fd = os.open(directory, os.O_TMPFILE | os.O_WRONLY, 0o600)
+        except OSError as error:
+            if error.errno in (errno.EOPNOTSUPP, errno.EINVAL, errno.EISDIR, errno.ENOSYS):
+                return f"temporary filesystem cannot stage unnamed files ({error.strerror})"
+            raise
+        os.close(fd)
+    return None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("far2l", type=pathlib.Path)
@@ -254,6 +271,10 @@ def main():
     parser.add_argument("--scenario", choices=scenarios + linux_cases)
     args = parser.parse_args()
     executable = str(args.far2l.resolve(strict=True))
+    reason = batch_unavailable()
+    if reason:
+        print("SKIP:", reason)
+        return
     os.environ["FAR2L_TEST_SMALL_COPY_DELAY_MS"] = "35"
     os.environ["FAR2L_TEST_PANEL_PROFILE"] = "1"
     if not args.background_copy:

@@ -133,6 +133,7 @@ private:
 };
 
 bool ReadFileSignature(File &file, UINT &codePage, bool &found);
-bool GetFileFormat(File &file, UINT &nCodePage, bool *pSignatureFound = nullptr, bool bUseHeuristics = true);
+bool GetFileFormat(File &file, UINT &nCodePage, bool *pSignatureFound = nullptr, bool bUseHeuristics = true,
+		bool *pReadError = nullptr);
 bool GetFileFormat2(FARString strFileName, UINT &nCodePage, bool *pSignatureFound, bool bUseHeuristics,
 		bool bCheckIfSupported);

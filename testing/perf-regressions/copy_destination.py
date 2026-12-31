@@ -400,6 +400,29 @@ int main(int argc, char** argv) {
         Stage(copy,"readonly",0444);
         assert(copy.PublishFile("dest", true, true));
         assert(stat("dest", &st) == 0 && (st.st_mode & 0777) == 0444);
+#if defined(__APPLE__)
+        acl_t saved=acl_get_file("dest",ACL_TYPE_EXTENDED);assert(saved);
+        char* entries=acl_to_text(saved,nullptr);assert(entries && strstr(entries,"deny"));
+        acl_free(entries);acl_free(saved);
+#elif defined(__linux__)
+        assert(getxattr("dest","system.posix_acl_access",&actual_acl,sizeof(acl))==sizeof(acl));
+        assert(actual_acl.entries[1].e_id==acl.entries[1].e_id);
+        assert(!mkdir("default-acl",0700));
+        std::ofstream("default-acl/item")<<"old";
+        assert(!setxattr("default-acl","system.posix_acl_default",&acl,sizeof(acl),0));
+        for(bool fromSource:{false,true}){
+            CopyDestination d;
+            assert(d.Prepare("source","default-acl/item",false));
+            int fd=d.OpenStage(0600);
+            assert(fd>=0 && fgetxattr(fd,"system.posix_acl_access",nullptr,0)<0 && errno==ENODATA);
+            if(fromSource)assert(!fsetxattr(fd,"system.posix_acl_access",&acl,sizeof(acl),0));
+            assert(!fchmod(fd,0600) && !close(fd));
+            assert(d.PublishFile("default-acl/item",true,fromSource));
+            const auto size=getxattr("default-acl/item","system.posix_acl_access",&actual_acl,sizeof(acl));
+            if(fromSource)assert(size==sizeof(acl) && actual_acl.entries[3].e_perm==0);
+            else assert(size<0 && errno==ENODATA);
+        }
+#endif
     }
 }
 ''')

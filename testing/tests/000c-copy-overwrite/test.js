@@ -42,9 +42,8 @@ ExpectAppExit(0);
 
 if (!CheckFilesDataSame(left + "/a", right + "/a") ||
     !CheckFilesDataSame(left + "/b", right + "/b")) Panic("Retry lost source selection");
-var entries = LoadTextFile(descriptions).join("\n");
-if (entries.indexOf("other concurrent description") < 0 ||
-    entries.indexOf("old previous description") < 0 ||
-    entries.indexOf("a first\n continuation") < 0 ||
-    entries.indexOf("b second") < 0) Panic("Missing descriptions after overwrite: " + entries);
+var entries = LoadTextFile(descriptions).join("\n").replace(/^\uFEFF/, "").split(/\n(?=[^ \t])/);
+var expected = ["other concurrent description", "old previous description", "a first\n continuation", "b second"];
+if (JSON.stringify(entries.sort()) !== JSON.stringify(expected.sort()))
+    Panic("Unexpected descriptions after overwrite: " + JSON.stringify(entries));
 0;

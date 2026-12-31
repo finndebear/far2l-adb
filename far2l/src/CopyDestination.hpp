@@ -234,6 +234,12 @@ public:
 			// A replacement must not inherit the parent's ACL, even during
 			// serialization or if the staged image is retained for recovery.
 			if (dst.st_nlink && !ClearCopyACL(_stage)) return DiscardDirectory(created);
+#elif defined(__linux__) || defined(__CYGWIN__)
+			// With no inherited default, an access ACL on the item can only
+			// come from a successful source attribute transfer.
+			if (dst.st_nlink && fremovexattr(_stage, "system.posix_acl_default") != 0
+					&& errno != ENODATA && errno != ENOTSUP)
+				return DiscardDirectory(created);
 #endif
 			create_new = true;
 			return true;
@@ -315,7 +321,17 @@ public:
 		if (change_owner && fchown(_writer, current.st_uid, current.st_gid)) return false;
 		const auto mode = copy_mode ? staged.st_mode : current.st_mode;
 		const mode_t mask = copy_mode && !change_owner ? 07777 : 0777;
-		if (sdc_fchmod(_writer, mode & mask) || !PreserveCopyAttributes(original, _writer, !copy_mode, !copy_xattrs))
+		bool keep_acl = true;
+#if defined(__linux__) || defined(__CYGWIN__)
+		if (copy_xattrs) {
+			if (fgetxattr(_writer, "system.posix_acl_access", nullptr, 0) >= 0)
+				keep_acl = false;
+			else if (errno != ENODATA && errno != ENOTSUP)
+				return false;
+		}
+#endif
+		// chmod must set the final ACL mask after restoring access entries.
+		if (!PreserveCopyAttributes(original, _writer, keep_acl, !copy_xattrs) || sdc_fchmod(_writer, mode & mask))
 			return false;
 		return Publish(destination);
 	}

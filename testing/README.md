@@ -355,7 +355,7 @@ Aborts execution in case of failure unless in calm mode.
 `HashPathes(pathes []string, hash_data bool, hash_name bool, hash_link bool, hash_mode bool, hash_times bool) string`
 
 Hashes the object types in one or more trees, optionally including relative names, contents, modes and modification times with one-second precision. The names of the supplied roots are ignored. Directory entries are walked in lexical order, and the walk does not descend through symbolic links. With `hash_link` enabled, a symlink is hashed as a link and `hash_data` includes its target text. Otherwise metadata and file contents come from its target.
-An I/O error fails the check and produces an empty result in calm mode.
+An I/O error aborts the script in panic mode. In calm mode the function returns an empty string and `Inspect()` reports the error.
 
 ---------------------------------------------------------
 `CheckFilesDataSame(path1 string, path2 string) bool`

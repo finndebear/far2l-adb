@@ -2605,6 +2605,7 @@ COPY_CODES ShellCopy::CopyFileTree(const wchar_t *Dest)
 		SrcPanel->GetSelNameCompat(nullptr, FileAttr);
 	}
 
+	bool itemComplete = true;
 #ifdef WINPORT_HAVE_SMALL_FILE_COPY
 	struct PendingCopy
 	{
@@ -2671,6 +2672,8 @@ COPY_CODES ShellCopy::CopyFileTree(const wchar_t *Dest)
 			}
 			if (item.TopLevel && code == COPY_SUCCESS)
 				CompleteSelection(item.Source);
+			if (!item.TopLevel && code != COPY_SUCCESS)
+				itemComplete = false;
 			if (code == COPY_NEXT || (item.TopLevel && code != COPY_SUCCESS && code != COPY_NOFILTER)) {
 				const auto remaining = item.Data.nFileSize - std::min(item.Data.nFileSize, ProgressState.CurCopiedSize);
 				ProgressState.TotalCopiedSize += remaining;
@@ -2737,6 +2740,7 @@ COPY_CODES ShellCopy::CopyFileTree(const wchar_t *Dest)
 
 	{
 		while (nextOperationItem()) {
+			itemComplete = true;
 			// Description destinations belong to the current item only.
 			strRenamedName.Clear();
 			strCopiedName.Clear();
@@ -2926,6 +2930,7 @@ COPY_CODES ShellCopy::CopyFileTree(const wchar_t *Dest)
 							содержимое.
 						*/
 						if (!Filter->FileInFilter(SrcData)) {
+							itemComplete = false;
 							ScTree.SkipDir();
 							continue;
 						}
@@ -2951,6 +2956,7 @@ COPY_CODES ShellCopy::CopyFileTree(const wchar_t *Dest)
 								case COPY_CANCEL:
 									return COPY_CANCEL;
 								case COPY_NEXT: {
+									itemComplete = false;
 									uint64_t CurSize = SrcData.nFileSize;
 									ProgressState.TotalCopiedSize = ProgressState.TotalCopiedSize
 											- ProgressState.CurCopiedSize + CurSize;
@@ -2990,6 +2996,8 @@ COPY_CODES ShellCopy::CopyFileTree(const wchar_t *Dest)
 
 					if (SubCopyCode == COPY_CANCEL)
 						return COPY_CANCEL;
+					if (SubCopyCode != COPY_SUCCESS)
+						itemComplete = false;
 
 					if (SubCopyCode == COPY_NEXT) {
 						uint64_t CurSize = SrcData.nFileSize;
@@ -3011,6 +3019,8 @@ COPY_CODES ShellCopy::CopyFileTree(const wchar_t *Dest)
 
 									if (apiRemoveDirectory(strFullName))
 										DeleteTreeName(strFullName);
+									else
+										itemComplete = false;
 								}
 							}
 							/*
@@ -3018,8 +3028,10 @@ COPY_CODES ShellCopy::CopyFileTree(const wchar_t *Dest)
 								при мовинге будет удаление файла, что крайне неправильно!
 							*/
 							else if (!ScTree.IsInsideSymlink()) {
-								if (DeleteAfterMove(strFullName, SrcData.dwFileAttributes) == COPY_CANCEL)
+								const int removed = DeleteAfterMove(strFullName, SrcData.dwFileAttributes);
+								if (removed == COPY_CANCEL)
 									return COPY_CANCEL;
+								if (removed != COPY_SUCCESS) itemComplete = false;
 							}
 						}
 					}
@@ -3046,7 +3058,7 @@ COPY_CODES ShellCopy::CopyFileTree(const wchar_t *Dest)
 
 						if (copiedDiz)
 							FinishDizMove(strSelName, dizTarget);
-					}
+					} else itemComplete = false;
 				}
 			} else if (Flags.MOVE && CopyCode == COPY_SUCCESS) {
 				int DeleteCode;
@@ -3056,9 +3068,10 @@ COPY_CODES ShellCopy::CopyFileTree(const wchar_t *Dest)
 
 				if (DeleteCode == COPY_SUCCESS && copiedDiz)
 					FinishDizMove(strSelName, dizTarget);
+				if (DeleteCode != COPY_SUCCESS) itemComplete = false;
 			}
 
-			CompleteSelection(strSelName);
+			if (itemComplete) CompleteSelection(strSelName);
 		}
 	}
 

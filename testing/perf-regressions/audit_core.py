@@ -1,5 +1,57 @@
 from common import ROOT, section, check
 
+check('Incomplete user menu reads leave the previous commands intact', r'''
+#include <cassert>
+#include <vector>
+#include <string>
+using UINT=unsigned;
+using LPWSTR=wchar_t*;
+constexpr UINT CP_UTF8=65001, CP_WIDE_LE=1200;
+struct File{
+    int fail;
+    bool closed=false;
+    bool Close(){closed=true;return fail!=3;}
+};
+bool GetFileFormat(File& f,UINT&,bool*,bool,bool* error){*error=f.fail==0;return false;}
+struct GetFileString{
+    File& f;int i=0;
+    explicit GetFileString(File& file):f(file){}
+    int GetString(LPWSTR* out,UINT,int&){
+        static wchar_t title[]=L"A: item", command[]=L"    action";
+        if(f.fail==1 && i==1)return -1;
+        if(i==2)return 0;
+        *out=i++ ? command : title;
+        return 1;
+    }
+    bool HasReadError(){return f.fail==2;}
+    bool IsConversionValid(){return f.fail!=4;}
+};
+void RemoveTrailingSpaces(wchar_t*){}
+struct FARString{
+    std::string GetMB()const{return "menu";}
+};
+int s_cfg_reader=0;
+struct ConfigReaderScope{static void Update(int&){}};
+bool removed=false,imported=false;
+struct ConfigWriter{
+    ConfigWriter(const std::string&){}
+    void RemoveSection(){removed=true;}
+};
+void ImportMenuLines(const FARString&,std::vector<std::wstring>& lines,size_t&,bool,UINT cp){
+    assert(removed && cp==CP_UTF8 && lines.size()==2 && lines.back()==L"    action");
+    imported=true;
+}
+''' + section('far2l/src/usermenu.cpp','static bool ReadMenuLines(', 'static void ImportMenuLines(') +
+section('far2l/src/usermenu.cpp','static bool MenuFileToReg(', 'void UserMenu::Present(') + r'''
+int main(){
+    for(int fail=0;fail<=5;++fail){
+        File file{fail};
+        assert(MenuFileToReg({},file)==(fail==5));
+        assert(file.closed && removed==(fail==5) && imported==(fail==5));
+    }
+}
+''')
+
 def tail(path, start):
     text = (ROOT / path).read_text()
     return text[text.index(start):]

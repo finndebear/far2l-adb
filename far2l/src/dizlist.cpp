@@ -394,10 +394,21 @@ bool DizList::RenameSaved(const wchar_t *Name, const DizList &committed)
 		key = std::wstring_view(row.DizText + row.NameStart, row.NameLength);
 	}
 	NameLess less;
+	// Follow replaced row numbers backwards. A lookup can change spelling
+	// (for example "new." to "new") without changing the edited record.
+	std::vector<bool> retired(Changes.size());
+	std::map<int, bool> ancestors;
+	if (pos >= 0) ancestors.emplace(pos, true);
+	for (size_t i = Changes.size(); i-- > 0;) {
+		const auto &change = Changes[i];
+		if (!ancestors.count(change.record) && (less(change.name, key) || less(key, change.name)))
+			continue;
+		retired[i] = true;
+		if (change.original >= 0) ancestors.emplace(change.original, true);
+	}
 	size_t kept = 0, applied = 0;
 	for (size_t i = 0; i < Changes.size(); ++i) {
-		const auto &change = Changes[i];
-		if ((pos >= 0 && change.record == pos) || (!less(change.name, key) && !less(key, change.name))) continue;
+		if (retired[i]) continue;
 		if (i < FailedChanges) ++applied;
 		if (kept != i) Changes[kept] = std::move(Changes[i]);
 		++kept;
