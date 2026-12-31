@@ -64,6 +64,40 @@ class CopyDestination
 	struct stat _original{};
 	bool _overwrite_in_place = false;
 	bool _verify_version = false;
+	bool _missing_target = false;
+
+	// Follow final-component links without requiring the final file to exist.
+	// Keep ".." intact until the OS has resolved any directory symlinks.
+	static bool MissingTarget(std::string path, std::string &target)
+	{
+		char text[PATH_MAX + 1];
+		for (unsigned depth = 0; depth < 40; ++depth) {
+			const auto len = sdc_readlink(path.c_str(), text, sizeof(text));
+			if (len < 0) return false;
+			if (!len || size_t(len) == sizeof(text)) {
+				errno = ENAMETOOLONG;
+				return false;
+			}
+			path.resize(text[0] == '/' ? 0 : path.rfind('/') + 1);
+			path.append(text, len);
+			struct stat entry{};
+			if (!sdc_lstat(path.c_str(), &entry)) {
+				if (S_ISLNK(entry.st_mode)) continue;
+				errno = EEXIST;
+				return false;
+			}
+			if (errno != ENOENT || path.back() == '/') return false;
+			const auto slash = path.rfind('/');
+			const auto parent = slash == std::string::npos ? "." : path.substr(0, slash + 1);
+			if (!sdc_realpath(parent.c_str(), text)) return false;
+			target = text;
+			if (target.back() != '/') target += '/';
+			target += path.substr(slash + 1);
+			return true;
+		}
+		errno = ELOOP;
+		return false;
+	}
 
 	bool Matches(const struct stat &st) const
 	{
@@ -153,8 +187,18 @@ public:
 		if (sdc_stat(source.c_str(), &src) != 0) return false;
 		if (S_ISLNK(dst.st_mode)) {
 			char path[PATH_MAX + 1];
-			if (!sdc_realpath(destination.c_str(), path) || sdc_lstat(path, &dst) || S_ISLNK(dst.st_mode))
-				return false;
+			if (!sdc_realpath(destination.c_str(), path)) {
+				if (errno != ENOENT || in_place || !S_ISREG(src.st_mode)) return false;
+				if (check_approval && (device != uint64_t(dst.st_dev) || inode != uint64_t(dst.st_ino))) {
+					errno = EEXIST;
+					return false;
+				}
+				if (!MissingTarget(destination, _resolved) || !Stage(_resolved, {})) return false;
+				_original = dst;
+				_missing_target = true;
+				return true;
+			}
+			if (sdc_lstat(path, &dst) || S_ISLNK(dst.st_mode)) return false;
 			_resolved = path;
 		}
 		if (src.st_dev == dst.st_dev && src.st_ino == dst.st_ino) {
@@ -314,6 +358,21 @@ public:
 		if (!_writer.Valid() || !SameStage()) {
 			errno = ESTALE;
 			return false;
+		}
+		if (_missing_target) {
+			std::string target;
+			struct stat link{}, held{}, named{};
+			if (sdc_lstat(destination.c_str(), &link) || !SameCopyVersion(link, _original)
+					|| !MissingTarget(destination, target) || target != _resolved
+					|| fstat(_parent, &held) || sdc_stat(target.substr(0, target.rfind('/') + 1).c_str(), &named)
+					|| held.st_dev != named.st_dev || held.st_ino != named.st_ino) {
+				errno = ESTALE;
+				return false;
+			}
+			// Publish only to a still-missing name, leaving the link untouched.
+			FDScope input;
+			bool can_copy;
+			return PublishNew(input, can_copy);
 		}
 		FDScope original(openat(_parent, _name.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
 		struct stat current{}, staged{};

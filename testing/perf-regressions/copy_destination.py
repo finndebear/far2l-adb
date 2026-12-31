@@ -105,6 +105,7 @@ int sdc_lstat(const char* p, struct stat* st) {
     return rc;
 }
 char *sdc_realpath(const char* p,char* out) {return realpath(p,out);}
+ssize_t sdc_readlink(const char *p,char *out,size_t size){return readlink(p,out,size);}
 int sdc_unlink(const char* p) { return unlink(p); }
 int sdc_rmdir(const char* p) { return rmdir(p); }
 int sdc_mkdir(const char* p, mode_t mode) { return mkdir(p, mode); }
@@ -174,6 +175,30 @@ int main(int argc, char** argv) {
     }
     noLinks=false;
     assert(!stat("dest",&identity));
+    assert(!mkdir("links",0700) && !symlink("../missing","links/dangling"));
+    assert(!symlink("links/dangling","chain"));
+    for(int conflict:{1,2,0}){
+        struct stat link{};
+        assert(!lstat("chain",&link));
+        CopyDestination d;
+        assert(d.Prepare("source","chain",false,link.st_dev,link.st_ino,true));
+        Stage(d,"copied");
+        if(conflict==1){
+            std::ofstream("missing")<<"external";
+            assert(!d.PublishFile("chain",false,false) && Read("missing")=="external");
+            assert(!unlink("missing"));
+        }else if(conflict==2){
+            assert(!unlink("links/dangling") && !symlink("../different","links/dangling"));
+            assert(!d.PublishFile("chain",false,false));
+            assert(access("missing",F_OK) && access("different",F_OK));
+            assert(!unlink("links/dangling") && !symlink("../missing","links/dangling"));
+        }else{
+            assert(d.PublishFile("chain",false,false) && Read("missing")=="copied");
+            struct stat after{};
+            assert(!lstat("chain",&after) && after.st_ino==link.st_ino && S_ISLNK(after.st_mode));
+            assert(!lstat("links/dangling",&after) && S_ISLNK(after.st_mode));
+        }
+    }
     {
         CopyDestination copy;
         assert(!copy.Prepare("source","dest",false,identity.st_dev,identity.st_ino+1,true));

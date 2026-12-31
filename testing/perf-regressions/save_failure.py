@@ -31,6 +31,7 @@ int sdc_chmod(const char* p,mode_t mode){return chmod(p,mode);}
 int sdc_rename(const char* a,const char* b){return rename(a,b);}
 int sdc_link(const char* a,const char* b){return link(a,b);}
 char* sdc_realpath(const char* p,char* out){return realpath(p,out);}
+ssize_t sdc_readlink(const char *p,char *out,size_t size){return readlink(p,out,size);}
 int RenameNoReplace(const char*,const char*){errno=ENOSYS;return -1;}
 
 enum {OK,OPEN_FAIL,WRITE_FAIL,CLOSE_FAIL,TRUNCATE_FAIL,ENCODING_FAIL,FFILEEDIT_NEW,MSG_WARNING,MSG_ERRORTYPE,SIGN_UTF8};

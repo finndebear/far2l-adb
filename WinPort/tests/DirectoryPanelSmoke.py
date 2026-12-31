@@ -209,6 +209,52 @@ def check_copy_through_parent(executable, root, missing=False):
         terminal.close()
 
 
+def check_copy_destination(executable, root, scenario):
+    source, target = root / "source", root / "target"
+    source.mkdir(parents=True)
+    target.mkdir()
+    item = source / "file.dat"
+    item.write_bytes(b"source data")
+    destination = target / item.name
+    if scenario == "dangling":
+        destination.symlink_to("../new-target")
+    else:
+        destination.write_bytes(b"original")
+    terminal = Terminal(executable, root / "profile", source, target, None,
+                        ("-set:Language.Main=English", "-set:System.SmallCopyWorkers=0"))
+    try:
+        terminal.select_first()
+        terminal.send(b"\x1b[15~")
+        terminal.wait_for(b"Copy")
+        terminal.send(b"\r")
+        terminal.wait_for(b"File already exists", b"Overwrite")
+        if scenario != "dangling":
+            destination.rename(root / "previous")
+            if scenario == "replace":
+                destination.write_bytes(b"replacement")
+        previous_reads = terminal.panel_reads(source)
+        terminal.send(b"o")
+        if scenario != "dangling":
+            terminal.wait_for(b"Cannot copy", b"Retry")
+            if scenario == "replace" and destination.read_bytes() != b"replacement":
+                raise RuntimeError("F5 overwrote an unapproved replacement")
+            terminal.send(b"\r")
+            if scenario == "replace":
+                terminal.wait_for(b"File already exists", b"Overwrite")
+                terminal.send(b"o")
+        terminal.wait_panel_refresh(source, previous_reads)
+        if item.read_bytes() != b"source data" or destination.read_bytes() != b"source data":
+            raise RuntimeError(f"F5 did not finish after {scenario}")
+        if scenario == "dangling":
+            if os.readlink(destination) != "../new-target":
+                raise RuntimeError("F5 changed the dangling link")
+        elif (root / "previous").read_bytes() != b"original":
+            raise RuntimeError("F5 changed the original file after it moved")
+        print(f"F5 destination verified: {scenario}")
+    finally:
+        terminal.close()
+
+
 def check_file_move(executable, root, target, replace, write_only=False, bad_prefix=False, empty=False,
                     operation="resume", skip_delete=False):
     source = root / "source"
@@ -440,6 +486,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="far2l-panel-") as directory:
         root = pathlib.Path(directory).resolve()
         check_copy_preflight(executable, root / "preflight")
+        for scenario in ("dangling", "replace", "remove"):
+            check_copy_destination(executable, root / scenario, scenario)
         check_move_through_parent(executable, root / "parent-move")
         for index, suffix in enumerate((b"/.", b"/", b"")):
             check_move_destination(executable, root / f"move-destination-{index}", suffix)

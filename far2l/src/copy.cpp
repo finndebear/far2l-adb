@@ -3591,7 +3591,7 @@ COPY_CODES ShellCopy::ShellCopyOneFileNoRetry(const wchar_t *Src, const FAR_FIND
 		}
 	}
 
-	for (;;) {
+	{
 		int CopyCode = 0;
 		uint64_t SaveTotalSize = ProgressState.TotalCopiedSize;
 
@@ -3721,29 +3721,9 @@ COPY_CODES ShellCopy::ShellCopyOneFileNoRetry(const wchar_t *Src, const FAR_FIND
 		}
 
 		ProgressState.TotalCopiedSize = SaveTotalSize;
-#if defined(__APPLE__) || defined(__linux__)
-		if (Flags.LINK && RPT == RP_HARDLINK)
-			return COPY_RETRY;
-#endif
-		if (Flags.MOVE && Resume)
-			return COPY_RETRY;
-		int RetCode;
-		FARString strNewName;
-
-		if (!AskOverwrite(SrcData, Src, strDestPath, DestAttr, SameName, Rename, (Flags.LINK ? 0 : 1), Append,
-					(Flags.LINK ? 0 : 1), Resume,
-					strNewName, RetCode))
-			return ((COPY_CODES)RetCode);
-
-		if (RetCode == COPY_RETRY) {
-			strDest = strNewName;
-
-			if (CutToSlash(strNewName) && apiGetFileAttributes(strNewName) == INVALID_FILE_ATTRIBUTES) {
-				CreatePath(strNewName);
-			}
-
-			return COPY_RETRY;
-		}
+		// Rebuild the destination and its approval from the current directory
+		// entry. Retry must not reuse metadata from the previous prompt.
+		return COPY_RETRY;
 	}
 }
 
