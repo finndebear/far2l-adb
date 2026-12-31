@@ -225,11 +225,22 @@ static DeletionResult ShellDeleteDirectory(int ItemsCount, bool UpdateDiz, Panel
 						struct stat child{};
 						if (!sdc_lstat(strFullName.GetMB().c_str(), &child) && S_ISDIR(child.st_mode)
 								&& uint64_t(child.st_dev) == FindData.UnixDevice
-								&& uint64_t(child.st_ino) == FindData.UnixNode
-								&& apiRemoveDirectory(strFullName)) {
-							ScTree.SkipDir();
-							TreeList::DelTreeName(strFullName);
-							DR = DELETE_SUCCESS;
+								&& uint64_t(child.st_ino) == FindData.UnixNode) {
+							bool removed = apiRemoveDirectory(strFullName);
+							if (!removed && (errno == EACCES || errno == EPERM)) {
+								AskDeleteReadOnly recovery(strFullName, false, true);
+								DR = recovery.Choice();
+								if (DR == DELETE_YES && SameDeleteObject(strFullName.GetMB(), child))
+									removed = apiRemoveDirectory(strFullName);
+								else if (DR == DELETE_SKIP)
+									ScTree.SkipDir();
+							}
+							if (removed) {
+								ScTree.SkipDir();
+								TreeList::DelTreeName(strFullName);
+								++ProcessedItems;
+								DR = DELETE_SUCCESS;
+							}
 						}
 					}
 				} else {

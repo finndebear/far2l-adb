@@ -170,6 +170,9 @@ def check_delete_empty_child(executable, root, source, target):
     folder.mkdir()
     (folder / "closed").mkdir(mode=0)
     (folder / "other").touch()
+    (folder / "readonly").mkdir()
+    (folder / "readonly" / "closed").mkdir(mode=0)
+    (folder / "readonly").chmod(0o555)
     options = ("-set:System.DeleteToRecycleBin=0", "-set:System.SudoEnabled=0",
                "-set:Confirmations.Delete=0", "-set:Confirmations.DeleteFolder=0", "-set:Confirmations.RO=0")
     with panel(executable, root, source, target, options) as terminal:

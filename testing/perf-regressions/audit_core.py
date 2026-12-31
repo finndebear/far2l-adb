@@ -189,8 +189,14 @@ int main(){
 
 check('Exclusive symlink move fallback preserves link text and checks both names',r'''
 #include <cassert>
+#include <sys/time.h>
 #include "far2l/src/CopyDestination.hpp"
 int replace=0;
+int timeError=0;
+int sdc_lutimes(const char *p,const struct timeval tv[2]){
+    if(timeError){errno=timeError;return -1;}
+    return lutimes(p,tv);
+}
 int sdc_lstat(const char *p,struct stat *s){return lstat(p,s);}
 ssize_t sdc_readlink(const char *p,char *out,size_t size){return readlink(p,out,size);}
 int sdc_unlink(const char *p){return unlink(p);}
@@ -207,14 +213,28 @@ int main(int argc,char **argv){
     assert(!chdir(argv[1]) && !mkdir("folder",0700));
     for(auto text:{"folder","../missing","./folder/../folder"}){
         struct stat original{};
-        assert(!symlink(text,"from") && !lstat("from",&original));
+        const timeval times[2]={{1500000000,123000},{1500000010,456000}};
+        assert(!symlink(text,"from") && !lutimes("from",times) && !lstat("from",&original));
         assert(!symlink("other","to") && !MoveLinkWithoutRename("from","to",original));
         assert(errno==EEXIST && !unlink("to"));
         assert(MoveLinkWithoutRename("from","to",original));
+        struct stat moved{};
+        assert(!lstat("to",&moved));
+        assert(moved.st_atim.tv_sec==original.st_atim.tv_sec && moved.st_mtim.tv_sec==original.st_mtim.tv_sec);
+        assert(moved.st_mtim.tv_nsec/1000==original.st_mtim.tv_nsec/1000);
         char buffer[128]={};
         assert(readlink("to",buffer,sizeof(buffer))==ssize_t(strlen(text)) && !strcmp(text,buffer));
         assert(lstat("from",&original) && errno==ENOENT && !unlink("to"));
     }
+    for(int error:{ENOSYS,ENOTSUP,EIO}){
+        struct stat original{};
+        assert(!symlink("folder","from") && !lstat("from",&original));
+        timeError=error;
+        assert(MoveLinkWithoutRename("from","to",original)==(error!=EIO));
+        if(error==EIO)assert(!unlink("from"));
+        assert(!unlink("to"));
+    }
+    timeError=0;
     for(replace=1;replace<=2;++replace){
         struct stat original{};
         assert(!symlink("folder","from") && !lstat("from",&original));

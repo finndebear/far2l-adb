@@ -2400,10 +2400,29 @@ static bool MoveLinkWithoutRename(const std::string &source, const std::string &
 	};
 	// symlink never replaces an existing entry and preserves relative text.
 	if (!unchanged() || sdc_symlink(text, target.c_str())) return false;
+	struct stat published{};
+	if (sdc_lstat(target.c_str(), &published)) return false;
+	if (!S_ISLNK(published.st_mode)) {
+		errno = ESTALE;
+		return false;
+	}
 	char saved[sizeof(text)];
 	const auto actual = sdc_readlink(target.c_str(), saved, sizeof(saved));
 	if (actual < 0) return false;
 	if (actual != length || memcmp(text, saved, length)) {
+		errno = ESTALE;
+		return false;
+	}
+	struct timeval times[2]{};
+	times[0].tv_sec = approved.st_atim.tv_sec;
+	times[0].tv_usec = approved.st_atim.tv_nsec / 1000;
+	times[1].tv_sec = approved.st_mtim.tv_sec;
+	times[1].tv_usec = approved.st_mtim.tv_nsec / 1000;
+	if (sdc_lutimes(target.c_str(), times) && errno != ENOSYS && errno != ENOTSUP && errno != EOPNOTSUPP)
+		return false;
+	struct stat current{};
+	if (sdc_lstat(target.c_str(), &current)) return false;
+	if (current.st_dev != published.st_dev || current.st_ino != published.st_ino) {
 		errno = ESTALE;
 		return false;
 	}

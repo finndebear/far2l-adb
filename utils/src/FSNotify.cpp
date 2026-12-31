@@ -37,6 +37,7 @@ class DirectoryWatch final : public IFSNotify
 	int _directory = -1;
 #endif
 	mutable bool _valid = false;
+	bool _usePathWatch = false;
 	mutable bool _changed = false;
 
 	bool SameDirectory() const noexcept
@@ -127,8 +128,13 @@ public:
 		// Register the exact directory described by _identity, even if a
 		// symlink in the original path changes while installing the watch.
 		const auto pinned = std::string("/proc/self/fd/") + std::to_string(int(directory));
-		if (inotify_add_watch(_fd, pinned.c_str(), mask) == -1)
+		if (inotify_add_watch(_fd, pinned.c_str(), mask) == -1) {
+			// A chroot can lack procfs. A pathname watch still supports idle
+			// refresh, but it must be recreated on each panel scan.
+			_usePathWatch = (errno == ENOENT || errno == ENOTDIR || errno == EACCES
+					|| errno == EPERM || errno == ELOOP) && SameDirectory();
 			return;
+		}
 #endif
 		_valid = SameDirectory();
 	}
@@ -144,6 +150,7 @@ public:
 	}
 
 	bool Valid() const noexcept { return _valid; }
+	bool UsePathWatch() const noexcept { return _usePathWatch; }
 
 	bool Check() const noexcept override
 	{
@@ -392,8 +399,9 @@ IFSNotify *IFSNotify_Create(const std::string &pathname, bool watch_subtree, FSN
 		auto *watch = new DirectoryWatch(pathname, what);
 		if (watch->Valid())
 			return watch;
+		const bool usePathWatch = watch->UsePathWatch();
 		delete watch;
-		return nullptr;
+		if (!usePathWatch) return nullptr;
 	}
 #endif
 	return new FSNotify(pathname, watch_subtree, what);
